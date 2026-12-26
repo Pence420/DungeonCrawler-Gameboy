@@ -1,0 +1,2878 @@
+import { audio } from './audio';
+import {
+  generateFloor,
+  isTileBlockingMove,
+  makeEnemy,
+  randomSeedCode,
+  revealAround,
+  scaleEnemyForRun,
+  spawnMimicAt,
+  syncEntityIdCounter,
+} from './dungeon';
+import { GameBoyRenderer } from './renderer';
+import {
+  ACHIEVEMENTS,
+  ARMOR_META,
+  AchievementId,
+  ActiveQuest,
+  ArmorKind,
+  CAMP_UPGRADES,
+  CampUpgradeId,
+  DIR_ANGLE,
+  DIR_DX,
+  DIR_DY,
+  DifficultyId,
+  Dir,
+  EncounterState,
+  Enemy,
+  FloorData,
+  FloatingText,
+  GameMode,
+  HERO_CLASSES,
+  HERO_CLASS_ORDER,
+  HeroClassId,
+  HudSnapshot,
+  LORE_ENTRIES,
+  MUTATORS,
+  MusicTrackId,
+  MutatorId,
+  OFFHAND_META,
+  OffhandKind,
+  PALETTE_ORDER,
+  PaletteId,
+  Particle,
+  PlayerState,
+  Projectile,
+  QUEST_POOL,
+  QuestId,
+  RELICS,
+  RELIC_ORDER,
+  RelicId,
+  RunSaveSlotMeta,
+  RunSaveSnapshot,
+  SCREEN_W,
+  SPELLS,
+  SaveData,
+  ShopItem,
+  SpellId,
+  TileType,
+  UpgradeChoice,
+  VIEW_H,
+  VirtualButton,
+  WEAPON_META,
+  WeaponKind,
+  getEffectiveSpellMpCost,
+} from './types';
+
+const SAVE_KEY = 'mosscrypt_gb_save_v3';
+const SLOTS_KEY = 'mosscrypt_gb_slots_v1';
+const STORY_FLOORS = 10;
+
+function pickInitialQuests(): ActiveQuest[] {
+  return QUEST_POOL.slice(0, 3).map((q) => ({ id: q.id, progress: 0, claimed: false }));
+}
+
+function defaultCampUpgrades(): Record<CampUpgradeId, number> {
+  return { forge: 0, vial: 0, charm: 0, boot: 0 };
+}
+
+function defaultSave(): SaveData {
+  return {
+    bestFloor: 1,
+    bestScore: 0,
+    wins: 0,
+    bestTimeSec: null,
+    unlockedEndless: false,
+    achievements: [],
+    bestiary: {},
+    totalKills: 0,
+    totalSecrets: 0,
+    totalParries: 0,
+    campShards: 0,
+    campUpgrades: defaultCampUpgrades(),
+    quests: pickInitialQuests(),
+    loreFound: [],
+    totalCombos: 0,
+  };
+}
+
+function loadSave(): SaveData {
+  try {
+    const raw =
+      localStorage.getItem(SAVE_KEY) ||
+      localStorage.getItem('mosscrypt_gb_save_v2') ||
+      localStorage.getItem('mosscrypt_gb_save_v1');
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<SaveData>;
+      return {
+        ...defaultSave(),
+        bestFloor: typeof p.bestFloor === 'number' ? p.bestFloor : 1,
+        bestScore: typeof p.bestScore === 'number' ? p.bestScore : 0,
+        wins: typeof p.wins === 'number' ? p.wins : 0,
+        bestTimeSec: typeof p.bestTimeSec === 'number' ? p.bestTimeSec : null,
+        unlockedEndless: Boolean(p.unlockedEndless || (p.wins ?? 0) > 0),
+        achievements: Array.isArray(p.achievements) ? p.achievements : [],
+        bestiary: p.bestiary && typeof p.bestiary === 'object' ? p.bestiary : {},
+        totalKills: typeof p.totalKills === 'number' ? p.totalKills : 0,
+        totalSecrets: typeof p.totalSecrets === 'number' ? p.totalSecrets : 0,
+        totalParries: typeof p.totalParries === 'number' ? p.totalParries : 0,
+        campShards: typeof p.campShards === 'number' ? p.campShards : 0,
+        campUpgrades: { ...defaultCampUpgrades(), ...(p.campUpgrades ?? {}) },
+        quests: (() => {
+          const validIds = new Set(QUEST_POOL.map((d) => d.id));
+          const filtered = Array.isArray(p.quests)
+            ? p.quests.filter((q) => q && validIds.has(q.id) && typeof q.progress === 'number')
+            : [];
+          return filtered.length > 0 ? filtered : pickInitialQuests();
+        })(),
+        loreFound: Array.isArray(p.loreFound) ? p.loreFound.filter((id): id is string => typeof id === 'string') : [],
+        totalCombos: typeof p.totalCombos === 'number' ? p.totalCombos : 0,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return defaultSave();
+}
+
+function writeSave(save: SaveData): void {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify(save));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadRunSlots(): RunSaveSnapshot[] {
+  try {
+    const raw = localStorage.getItem(SLOTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeRunSlots(slots: RunSaveSnapshot[]): void {
+  try {
+    localStorage.setItem(SLOTS_KEY, JSON.stringify(slots));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function lerpAngle(a: number, b: number, t: number): number {
+  let diff = b - a;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return a + diff * t;
+}
+
+export class GameEngine {
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private renderer = new GameBoyRenderer();
+  private rafId = 0;
+  private lastTs = 0;
+  private destroyed = false;
+
+  private mode: GameMode = 'BOOT';
+  private bootTime = 0;
+  private bootChimePlayed = false;
+
+  private floor: FloorData;
+  private player: PlayerState;
+  private projectiles: Projectile[] = [];
+  private particles: Particle[] = [];
+  private floatingTexts: FloatingText[] = [];
+  private save: SaveData = loadSave();
+
+  private time = 0;
+  private elapsedSec = 0;
+  private shakeTimer = 0;
+  private shakeMag = 0;
+  private hitStop = 0;
+  private screenFlash = 0;
+  private screenFlashShade: 0 | 3 = 3;
+  private lightningFlash = 0;
+
+  private toastQueue: string[] = [];
+  private toastText: string | null = null;
+  private toastTimer = 0;
+
+  private transitionAlpha = 0;
+  private transitionDir: -1 | 0 | 1 = 0;
+  private transitionLabel = '';
+  private transitionMidCb: (() => void) | null = null;
+
+  private choices: UpgradeChoice[] = [];
+  private choiceIndex = 0;
+  private shopItems: ShopItem[] = [];
+  private shopIndex = 0;
+  private encounter: EncounterState | null = null;
+  private encounterIndex = 0;
+  private classCursor: HeroClassId = 'knight';
+  private selectEndless = false;
+  private selectDifficulty: DifficultyId = 'normal';
+  private selectMutator: MutatorId = 'none';
+  private customSeed = '';
+  private activeSeed = 'STORY1';
+  private runEndless = false;
+  private victoryChoice = 0;
+
+  private paletteId: PaletteId = 'dmg';
+  private ghosting = false;
+  private showMinimap = true;
+  private smoothSteps = true;
+  private runSlots: RunSaveSnapshot[] = loadRunSlots();
+  private onPaletteChange?: (id: PaletteId) => void;
+  private onHudChange?: (snap: HudSnapshot) => void;
+  private hudThrottle = 0;
+  private overlayCooldown = 0;
+  private nextProjId = 1;
+  private blockHeld = false;
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    opts?: {
+      initialPalette?: PaletteId;
+      onPaletteChange?: (id: PaletteId) => void;
+      onHudChange?: (snap: HudSnapshot) => void;
+    }
+  ) {
+    this.canvas = canvas;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) throw new Error('Could not initialize 2D context');
+    this.ctx = ctx;
+    this.ctx.imageSmoothingEnabled = false;
+
+    this.paletteId = opts?.initialPalette ?? 'dmg';
+    this.onPaletteChange = opts?.onPaletteChange;
+    this.onHudChange = opts?.onHudChange;
+
+    this.floor = generateFloor(1, 'STORY1', false, 'normal', 'none');
+    this.player = this.createInitialPlayer(this.floor, 'knight', 'normal', 'none');
+    this.emitHud();
+  }
+
+  private createInitialPlayer(
+    f: FloorData,
+    heroClass: HeroClassId,
+    difficulty: DifficultyId,
+    mutator: MutatorId
+  ): PlayerState {
+    const cls = HERO_CLASSES[heroClass];
+    const up = this.save.campUpgrades;
+    const isGlass = mutator === 'glass';
+    const startOffhand: OffhandKind =
+      heroClass === 'pyro' ? 'grimoire' : heroClass === 'rogue' ? 'dagger' : 'buckler';
+    const startArmor: ArmorKind = heroClass === 'knight' ? 'leather' : 'tunic';
+    const armorHpBonus = startArmor === 'leather' ? 2 : 0;
+    const maxHp = Math.max(3, cls.hp + armorHpBonus + (up.boot ?? 0) - (isGlass ? 2 : 0));
+    const baseAtk = cls.atk + (up.forge ?? 0);
+    const atk = isGlass ? Math.round(baseAtk * 1.6) : baseAtk;
+    const maxMp = cls.mp + (up.charm ?? 0) * 10;
+    const mpRegen = cls.mpRegen + (up.charm ?? 0);
+    return {
+      heroClass,
+      difficulty,
+      mutator,
+      gx: f.spawnX,
+      gy: f.spawnY,
+      dir: f.spawnDir,
+      x: f.spawnX + 0.5,
+      y: f.spawnY + 0.5,
+      angle: DIR_ANGLE[f.spawnDir],
+      fromX: f.spawnX + 0.5,
+      fromY: f.spawnY + 0.5,
+      fromAngle: DIR_ANGLE[f.spawnDir],
+      moveT: 1,
+      moveDur: 0.13,
+      hp: maxHp,
+      maxHp,
+      mp: maxMp,
+      maxMp,
+      mpRegen,
+      stamina: 100,
+      maxStamina: 100,
+      staminaRegen: heroClass === 'rogue' ? 54 : startArmor === 'leather' ? 44 : 38,
+      atk,
+      critChance: cls.critChance + (startOffhand === 'dagger' ? 0.1 : 0),
+      parryBonus: cls.parryBonus,
+      weapon: cls.weapon,
+      offhand: startOffhand,
+      armor: startArmor,
+      spell: cls.spell,
+      spellsUnlocked: [cls.spell],
+      spellCooldown: 0,
+      passiveRelics: [],
+      killStreakForHeal: 0,
+      poisonTimer: 0,
+      poisonTick: 0,
+      shieldTier: heroClass === 'knight' ? 2 : 1,
+      keys: 0,
+      potions: (heroClass === 'knight' ? 2 : 1) + (up.vial ?? 0),
+      gold: heroClass === 'rogue' ? 35 : 15,
+      relics: 0,
+      score: 0,
+      kills: 0,
+      secrets: 0,
+      parries: 0,
+      spellsCast: 0,
+      attackTimer: 0,
+      attackDur: heroClass === 'rogue' ? 0.17 : 0.22,
+      attackCombo: 0,
+      recoil: 0,
+      castFlash: 0,
+      blockActive: false,
+      blockTimer: 0,
+      hurtFlash: 0,
+      healFlash: 0,
+      bobPhase: 0,
+      bumpX: 0,
+      bumpY: 0,
+      invulnTimer: 0,
+      mood: 'calm',
+      moodTimer: 0,
+      combosHit: 0,
+      floorCurseSpeed: 1,
+      altarPacts: 0,
+    };
+  }
+
+  public start(): void {
+    this.lastTs = performance.now();
+    const loop = (ts: number) => {
+      if (this.destroyed) return;
+      const rawDt = (ts - this.lastTs) / 1000;
+      this.lastTs = ts;
+      const dt = Math.min(0.05, Math.max(0.001, rawDt));
+      this.update(dt);
+      this.render();
+      this.rafId = requestAnimationFrame(loop);
+    };
+    this.rafId = requestAnimationFrame(loop);
+  }
+
+  public destroy(): void {
+    this.destroyed = true;
+    cancelAnimationFrame(this.rafId);
+    audio.stopMusic();
+  }
+
+  public setCanvas(canvas: HTMLCanvasElement): void {
+    if (this.canvas === canvas) return;
+    this.canvas = canvas;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (ctx) {
+      ctx.imageSmoothingEnabled = false;
+      this.ctx = ctx;
+      this.render();
+    }
+  }
+
+  public setDifficulty(diff: DifficultyId): void {
+    this.selectDifficulty = diff;
+    audio.sfxClick();
+    this.emitHud();
+  }
+
+  public setMutator(mut: MutatorId): void {
+    this.selectMutator = mut;
+    audio.sfxClick();
+    this.emitHud();
+  }
+
+  public setVolume(v: number): void {
+    audio.unlock();
+    audio.setVolume(v);
+  }
+
+  public setTrackOverride(track: MusicTrackId): void {
+    audio.unlock();
+    audio.setTrackOverride(track);
+  }
+
+  public setCustomSeed(seed: string): void {
+    this.customSeed = seed.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+  }
+
+  public setPalette(id: PaletteId): void {
+    this.paletteId = id;
+    audio.sfxClick();
+  }
+
+  public setGhosting(enabled: boolean): void {
+    this.ghosting = enabled;
+  }
+
+  public setShowMinimap(enabled: boolean): void {
+    this.showMinimap = enabled;
+  }
+
+  public setSmoothSteps(enabled: boolean): void {
+    this.smoothSteps = enabled;
+  }
+
+  public setAmbienceEnabled(enabled: boolean): void {
+    audio.setAmbienceEnabled(enabled);
+  }
+
+  public toggleMinimap(): boolean {
+    this.showMinimap = !this.showMinimap;
+    audio.sfxClick();
+    return this.showMinimap;
+  }
+
+  private getArmorDef(): number {
+    return this.player.armor === 'ironplate' || this.player.armor === 'dragonscale' ? 1 : 0;
+  }
+
+  private isPoisonImmune(): boolean {
+    return this.player.armor === 'shadowcloak' || this.player.armor === 'dragonscale';
+  }
+
+  private isDualWield(): boolean {
+    return this.player.offhand === 'dagger' || this.player.offhand === 'torchblade';
+  }
+
+  private getSpellMpCost(sp: SpellId): number {
+    return getEffectiveSpellMpCost(sp, this.player.offhand);
+  }
+
+  private getSpellDmgMult(): number {
+    return this.player.offhand === 'grimoire' ? 1.2 : 1.0;
+  }
+
+  private getEffectiveMpRegen(): number {
+    return this.player.mpRegen * (this.player.offhand === 'grimoire' ? 1.3 : 1.0);
+  }
+
+  public buyCampUpgrade(id: CampUpgradeId): boolean {
+    const def = CAMP_UPGRADES.find((u) => u.id === id);
+    if (!def) return false;
+    const lv = this.save.campUpgrades[id] ?? 0;
+    if (lv >= def.maxLevel) return false;
+    const cost = def.baseCost + lv * def.costStep;
+    if (this.save.campShards < cost) {
+      audio.sfxBump();
+      return false;
+    }
+    this.save.campShards -= cost;
+    this.save.campUpgrades[id] = lv + 1;
+    writeSave(this.save);
+    audio.sfxBuy();
+    this.emitHud();
+    return true;
+  }
+
+  public claimQuest(id: QuestId): boolean {
+    const q = this.save.quests.find((item) => item.id === id);
+    const def = QUEST_POOL.find((d) => d.id === id);
+    if (!q || !def || q.claimed || q.progress < def.goal) return false;
+    q.claimed = true;
+    this.save.campShards += def.rewardShards;
+    // Rotate in a fresh unpicked quest if all 3 are claimed
+    if (this.save.quests.every((item) => item.claimed)) {
+      const currentIds = new Set(this.save.quests.map((item) => item.id));
+      const nextPool = QUEST_POOL.filter((d) => !currentIds.has(d.id));
+      const chosen = nextPool.length >= 3 ? nextPool.slice(0, 3) : QUEST_POOL.slice(0, 3);
+      this.save.quests = chosen.map((d) => ({ id: d.id, progress: 0, claimed: false }));
+    }
+    writeSave(this.save);
+    audio.sfxQuest();
+    this.toastQueue.push(`+${def.rewardShards} SHARDS`);
+    this.emitHud();
+    return true;
+  }
+
+  public refreshQuests(): void {
+    const shuffled = [...QUEST_POOL].sort(() => Math.random() - 0.5).slice(0, 3);
+    this.save.quests = shuffled.map((d) => ({ id: d.id, progress: 0, claimed: false }));
+    writeSave(this.save);
+    audio.sfxClick();
+    this.emitHud();
+  }
+
+  private advanceQuest(id: QuestId, delta = 1): void {
+    let changed = false;
+    for (const q of this.save.quests) {
+      if (q.id !== id || q.claimed) continue;
+      const def = QUEST_POOL.find((d) => d.id === id);
+      if (!def || q.progress >= def.goal) continue;
+      q.progress = Math.min(def.goal, q.progress + delta);
+      changed = true;
+      if (q.progress >= def.goal) {
+        this.toastQueue.push(`QUEST: ${def.titleEn.toUpperCase()}`);
+        audio.sfxQuest();
+      }
+    }
+    if (changed) writeSave(this.save);
+  }
+
+  public saveRunToSlot(slotIndex: number, nameInput: string): boolean {
+    if (this.mode !== 'PLAYING' && this.mode !== 'PAUSED' && this.mode !== 'MAP') return false;
+    const id = `slot_${slotIndex}`;
+    const cleanName = nameInput.trim().slice(0, 18) || `Slot ${slotIndex + 1} · ${this.floor.name}`;
+    const meta: RunSaveSlotMeta = {
+      id,
+      name: cleanName,
+      floor: this.floor.level,
+      floorName: this.floor.name,
+      heroClass: this.player.heroClass,
+      difficulty: this.player.difficulty,
+      mutator: this.player.mutator,
+      hp: this.player.hp,
+      maxHp: this.player.maxHp,
+      score: this.player.score,
+      seed: this.activeSeed,
+      savedAt: Date.now(),
+    };
+    const snap: RunSaveSnapshot = {
+      meta,
+      floor: JSON.parse(JSON.stringify(this.floor)) as FloorData,
+      player: JSON.parse(JSON.stringify(this.player)) as PlayerState,
+      elapsedSec: this.elapsedSec,
+      runEndless: this.runEndless,
+      activeSeed: this.activeSeed,
+      paletteId: this.paletteId,
+    };
+    const existingIdx = this.runSlots.findIndex((s) => s.meta.id === id);
+    if (existingIdx >= 0) this.runSlots[existingIdx] = snap;
+    else this.runSlots.push(snap);
+    writeRunSlots(this.runSlots);
+    audio.sfxPickup();
+    this.toastQueue.push(`SAVED: ${cleanName.slice(0, 12).toUpperCase()}`);
+    this.emitHud();
+    return true;
+  }
+
+  public loadRunFromSlot(slotId: string): boolean {
+    const snap = this.runSlots.find((s) => s.meta.id === slotId);
+    if (!snap) return false;
+    audio.unlock();
+    this.floor = JSON.parse(JSON.stringify(snap.floor)) as FloorData;
+    syncEntityIdCounter(this.floor);
+    if (!this.floor.gateLinks) this.floor.gateLinks = {};
+    if (!this.floor.doorAnim) this.floor.doorAnim = {};
+    if (!this.floor.doorOpening) this.floor.doorOpening = {};
+    if (!this.floor.trapTimers) this.floor.trapTimers = {};
+    // Finalize any half-opened doors so loaded runs never freeze doors mid-slide
+    for (const key of Object.keys(this.floor.doorOpening)) {
+      const [sx, sy] = key.split(',').map(Number);
+      if ((this.floor.doorAnim[key] ?? 0) >= 0.45 && this.floor.tiles[sy]?.[sx] !== undefined) {
+        this.floor.tiles[sy][sx] = TileType.Empty;
+        delete this.floor.doorOpening[key];
+      }
+    }
+    // Give enemies a brief grace period on load so you don't get insta-hit
+    for (const e of this.floor.enemies) {
+      if (e.state !== 'dead') e.actionCooldown = Math.max(0.6, e.actionCooldown);
+    }
+    this.player = JSON.parse(JSON.stringify(snap.player)) as PlayerState;
+    if (!this.player.offhand) this.player.offhand = 'buckler';
+    if (!this.player.armor) this.player.armor = 'tunic';
+    if (!Array.isArray(this.player.spellsUnlocked) || this.player.spellsUnlocked.length === 0) {
+      this.player.spellsUnlocked = [this.player.spell];
+    }
+    if (!Array.isArray(this.player.passiveRelics)) this.player.passiveRelics = [];
+    if (typeof this.player.combosHit !== 'number') this.player.combosHit = 0;
+    if (typeof this.player.floorCurseSpeed !== 'number' || this.player.floorCurseSpeed <= 0) this.player.floorCurseSpeed = 1;
+    if (typeof this.player.altarPacts !== 'number') this.player.altarPacts = 0;
+    this.player.blockActive = false;
+    this.player.invulnTimer = Math.max(0.8, this.player.invulnTimer);
+    this.elapsedSec = snap.elapsedSec;
+    this.runEndless = snap.runEndless;
+    this.activeSeed = snap.activeSeed;
+    this.classCursor = this.player.heroClass;
+    this.selectEndless = this.runEndless;
+    this.selectDifficulty = this.player.difficulty;
+    this.selectMutator = this.player.mutator;
+    this.paletteId = snap.paletteId;
+    this.onPaletteChange?.(snap.paletteId);
+    this.transitionDir = 0;
+    this.transitionAlpha = 0;
+    this.transitionMidCb = null;
+    this.projectiles = [];
+    this.particles = [];
+    this.floatingTexts = [];
+    this.shopItems = [];
+    this.choices = [];
+    this.encounter = null;
+    this.encounterIndex = 0;
+    this.hitStop = 0;
+    this.shakeTimer = 0;
+    this.shakeMag = 0;
+    this.screenFlash = 0;
+    this.lightningFlash = 0;
+    this.blockHeld = false;
+    this.overlayCooldown = 0.2;
+    this.mode = 'PLAYING';
+    audio.setMusicMood(this.floor.level, this.floor.enemies.some((e) => e.isBoss && e.state !== 'dead'), this.floor.biome);
+    audio.startMusic();
+    audio.sfxKey();
+    this.toastQueue.push(`LOADED B${this.floor.level}`);
+    this.emitHud();
+    return true;
+  }
+
+  public deleteRunSlot(slotId: string): void {
+    this.runSlots = this.runSlots.filter((s) => s.meta.id !== slotId);
+    writeRunSlots(this.runSlots);
+    audio.sfxClick();
+    this.emitHud();
+  }
+
+  public exportLinkCode(): string {
+    const seed = this.activeSeed || this.customSeed || 'STORY1';
+    const d = this.selectDifficulty === 'hardcore' ? 'H' : 'N';
+    const m = this.selectMutator;
+    const c = this.classCursor;
+    const e = this.selectEndless ? '1' : '0';
+    return `MCX-${seed}-${d}-${m}-${c}-${e}`;
+  }
+
+  public importLinkCode(raw: string): boolean {
+    const clean = raw.trim().toUpperCase();
+    const parts = clean.split('-');
+    if (parts.length < 6 || parts[0] !== 'MCX') {
+      audio.sfxBump();
+      return false;
+    }
+    const seed = parts[1].replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'STORY1';
+    const diff: DifficultyId = parts[2] === 'H' ? 'hardcore' : 'normal';
+    const mutRaw = parts[3].toLowerCase() as MutatorId;
+    const mut: MutatorId = MUTATORS.some((x) => x.id === mutRaw) ? mutRaw : 'none';
+    const clsRaw = parts[4].toLowerCase() as HeroClassId;
+    const cls: HeroClassId = HERO_CLASS_ORDER.includes(clsRaw) ? clsRaw : 'knight';
+    const endless = parts[5] === '1';
+
+    this.customSeed = seed;
+    this.selectDifficulty = diff;
+    this.selectMutator = mut;
+    this.classCursor = cls;
+    this.selectEndless = endless;
+    this.startNewGame(cls, endless);
+    return true;
+  }
+
+  public cyclePalette(): void {
+    const idx = PALETTE_ORDER.indexOf(this.paletteId);
+    const next = PALETTE_ORDER[(idx + 1) % PALETTE_ORDER.length];
+    this.paletteId = next;
+    this.onPaletteChange?.(next);
+    audio.sfxClick();
+  }
+
+  public openClassSelect(): void {
+    audio.unlock();
+    audio.sfxClick();
+    this.mode = 'CLASS_SELECT';
+    this.emitHud();
+  }
+
+  public cycleSpell(): void {
+    audio.unlock();
+    const list = this.player.spellsUnlocked;
+    if (list.length <= 1) return;
+    const idx = list.indexOf(this.player.spell);
+    this.player.spell = list[(idx + 1) % list.length];
+    audio.sfxClick();
+    this.addFloat(SPELLS[this.player.spell].short, SCREEN_W / 2, 46, 3);
+    this.emitHud();
+  }
+
+  public startNewGame(heroClass: HeroClassId = this.classCursor, endless = this.selectEndless): void {
+    audio.unlock();
+    audio.sfxStairs();
+    this.runEndless = endless;
+    this.activeSeed = endless
+      ? this.customSeed.length >= 2 ? this.customSeed : randomSeedCode()
+      : this.customSeed.length >= 2 ? this.customSeed : 'STORY1';
+    this.floor = generateFloor(1, this.activeSeed, endless, this.selectDifficulty, this.selectMutator);
+    this.player = this.createInitialPlayer(this.floor, heroClass, this.selectDifficulty, this.selectMutator);
+    this.projectiles = [];
+    this.particles = [];
+    this.floatingTexts = [];
+    this.elapsedSec = 0;
+    this.blockHeld = false;
+    this.shopItems = [];
+    this.choices = [];
+    this.encounter = null;
+    this.encounterIndex = 0;
+    this.hitStop = 0;
+    this.shakeTimer = 0;
+    this.shakeMag = 0;
+    this.screenFlash = 0;
+    this.lightningFlash = 0;
+    this.overlayCooldown = 0;
+    audio.setMusicMood(1, false, this.floor.biome);
+    audio.startMusic();
+    this.startTransition(this.floor.name, () => {
+      this.mode = 'PLAYING';
+      this.emitHud();
+    });
+  }
+
+  private enterEndlessContinuation(): void {
+    audio.unlock();
+    audio.sfxStairs();
+    this.runEndless = true;
+    this.activeSeed = this.customSeed.length >= 2 ? this.customSeed : randomSeedCode();
+    const startEndlessFloor = STORY_FLOORS + 1;
+    const nextFloor = generateFloor(startEndlessFloor, this.activeSeed, true, this.player.difficulty, this.player.mutator);
+    this.startTransition(`ENDLESS ${nextFloor.name}`, () => {
+      this.floor = nextFloor;
+      this.shopItems = [];
+      this.choices = [];
+      this.encounter = null;
+      this.encounterIndex = 0;
+      this.player.gx = nextFloor.spawnX;
+      this.player.gy = nextFloor.spawnY;
+      this.player.dir = nextFloor.spawnDir;
+      this.player.x = nextFloor.spawnX + 0.5;
+      this.player.y = nextFloor.spawnY + 0.5;
+      this.player.fromX = this.player.x;
+      this.player.fromY = this.player.y;
+      this.player.angle = DIR_ANGLE[nextFloor.spawnDir];
+      this.player.fromAngle = this.player.angle;
+      this.player.moveT = 1;
+      this.player.hp = this.player.maxHp;
+      this.player.mp = this.player.maxMp;
+      this.player.poisonTimer = 0;
+      this.player.blockActive = false;
+      this.blockHeld = false;
+      this.projectiles = [];
+      this.particles = [];
+      this.floatingTexts = [];
+      this.hitStop = 0;
+      this.shakeTimer = 0;
+      this.shakeMag = 0;
+      this.screenFlash = 0;
+      this.lightningFlash = 0;
+      this.mode = 'PLAYING';
+      this.unlockAchievement('endless_delver');
+      audio.setMusicMood(startEndlessFloor, true, nextFloor.biome);
+      audio.startMusic();
+      this.updateSave();
+      this.emitHud();
+    });
+  }
+
+  private startTransition(label: string, onMid: () => void): void {
+    this.transitionLabel = label;
+    this.transitionDir = 1;
+    this.transitionMidCb = onMid;
+    this.transitionAlpha = 0.05;
+  }
+
+  private scoreMult(): number {
+    return this.player.difficulty === 'hardcore' ? 2 : 1;
+  }
+
+  private addScore(points: number): void {
+    this.player.score += points * this.scoreMult();
+  }
+
+  private grantPassiveRelic(): RelicId | null {
+    const missing = RELIC_ORDER.filter((r) => !this.player.passiveRelics.includes(r));
+    if (missing.length === 0) return null;
+    const picked = missing[Math.floor(Math.random() * missing.length)];
+    this.player.passiveRelics.push(picked);
+    if (picked === 'lantern') {
+      revealAround(this.floor, this.player.gx, this.player.gy, 4);
+    }
+    return picked;
+  }
+
+  private unlockAchievement(id: AchievementId): void {
+    if (this.save.achievements.includes(id)) return;
+    this.save.achievements.push(id);
+    writeSave(this.save);
+    const def = ACHIEVEMENTS.find((a) => a.id === id);
+    if (def) {
+      this.toastQueue.push(`* ${def.title.toUpperCase()} *`);
+      audio.sfxAchievement();
+    }
+    this.emitHud();
+  }
+
+  public handleButtonDown(btn: VirtualButton): void {
+    audio.unlock();
+    if (this.mode === 'BOOT') {
+      this.mode = 'TITLE';
+      audio.sfxClick();
+      this.emitHud();
+      return;
+    }
+    if (this.transitionDir !== 0) return;
+
+    if (this.mode === 'TITLE') {
+      if (btn === 'start' || btn === 'a') this.openClassSelect();
+      else if (btn === 'b' || btn === 'select') this.cyclePalette();
+      return;
+    }
+
+    if (this.mode === 'CLASS_SELECT') {
+      if (btn === 'left') {
+        const i = HERO_CLASS_ORDER.indexOf(this.classCursor);
+        this.classCursor = HERO_CLASS_ORDER[(i + HERO_CLASS_ORDER.length - 1) % HERO_CLASS_ORDER.length];
+        audio.sfxClick();
+      } else if (btn === 'right') {
+        const i = HERO_CLASS_ORDER.indexOf(this.classCursor);
+        this.classCursor = HERO_CLASS_ORDER[(i + 1) % HERO_CLASS_ORDER.length];
+        audio.sfxClick();
+      } else if (btn === 'up' || btn === 'down') {
+        this.selectEndless = !this.selectEndless;
+        audio.sfxClick();
+      } else if (btn === 'a' || btn === 'start') {
+        this.startNewGame(this.classCursor, this.selectEndless);
+      } else if (btn === 'b' || btn === 'select') {
+        this.mode = 'TITLE';
+        audio.sfxClick();
+      }
+      this.emitHud();
+      return;
+    }
+
+    if (this.mode === 'VICTORY') {
+      if (this.overlayCooldown > 0) return;
+      if (btn === 'up' || btn === 'down' || btn === 'left' || btn === 'right') {
+        this.victoryChoice = this.victoryChoice === 0 ? 1 : 0;
+        audio.sfxClick();
+      } else if (btn === 'a' || btn === 'start') {
+        if (this.victoryChoice === 0) this.enterEndlessContinuation();
+        else this.openClassSelect();
+      }
+      return;
+    }
+
+    if (this.mode === 'GAME_OVER') {
+      if (this.overlayCooldown > 0) return;
+      if (btn === 'start' || btn === 'a') this.openClassSelect();
+      return;
+    }
+
+    if (this.mode === 'PAUSED') {
+      if (btn === 'start' || btn === 'a' || btn === 'b') {
+        this.mode = 'PLAYING';
+        audio.sfxClick();
+        this.emitHud();
+      }
+      return;
+    }
+
+    if (this.mode === 'MAP') {
+      if (btn === 'select' || btn === 'b' || btn === 'start' || btn === 'a') {
+        this.mode = 'PLAYING';
+        audio.sfxClick();
+        this.emitHud();
+      }
+      return;
+    }
+
+    if (this.mode === 'CHOICE') {
+      if (this.overlayCooldown > 0) return;
+      if (btn === 'up' || btn === 'left') {
+        this.choiceIndex = (this.choiceIndex + this.choices.length - 1) % this.choices.length;
+        audio.sfxClick();
+      } else if (btn === 'down' || btn === 'right') {
+        this.choiceIndex = (this.choiceIndex + 1) % this.choices.length;
+        audio.sfxClick();
+      } else if (btn === 'a' || btn === 'start') {
+        const ch = this.choices[this.choiceIndex];
+        if (ch) this.applyChoice(ch);
+      }
+      return;
+    }
+
+    if (this.mode === 'SHOP') {
+      if (this.overlayCooldown > 0) return;
+      if (btn === 'up' || btn === 'left') {
+        this.shopIndex = (this.shopIndex + this.shopItems.length - 1) % this.shopItems.length;
+        audio.sfxClick();
+      } else if (btn === 'down' || btn === 'right') {
+        this.shopIndex = (this.shopIndex + 1) % this.shopItems.length;
+        audio.sfxClick();
+      } else if (btn === 'a' || btn === 'start') {
+        const it = this.shopItems[this.shopIndex];
+        if (it) this.buyShopItem(it);
+      } else if (btn === 'b' || btn === 'select') {
+        this.mode = 'PLAYING';
+        audio.sfxClick();
+        this.emitHud();
+      }
+      return;
+    }
+
+    if (this.mode === 'ENCOUNTER' && this.encounter) {
+      if (this.overlayCooldown > 0) return;
+      const opts = this.encounter.options;
+      if (btn === 'up' || btn === 'left') {
+        this.encounterIndex = (this.encounterIndex + opts.length - 1) % opts.length;
+        audio.sfxClick();
+      } else if (btn === 'down' || btn === 'right') {
+        this.encounterIndex = (this.encounterIndex + 1) % opts.length;
+        audio.sfxClick();
+      } else if (btn === 'a' || btn === 'start') {
+        const opt = opts[this.encounterIndex];
+        if (opt) this.resolveEncounterOption(opt.id);
+      } else if (btn === 'b' || btn === 'select') {
+        this.encounter = null;
+        this.mode = 'PLAYING';
+        audio.sfxClick();
+        this.emitHud();
+      }
+      return;
+    }
+
+    if (btn === 'start') {
+      this.mode = 'PAUSED';
+      audio.sfxClick();
+      this.emitHud();
+      return;
+    }
+    if (btn === 'select') {
+      this.mode = 'MAP';
+      audio.sfxClick();
+      this.emitHud();
+      return;
+    }
+
+    switch (btn) {
+      case 'up': this.tryMove(this.player.dir); break;
+      case 'down': this.tryMove(((this.player.dir + 2) % 4) as Dir); break;
+      case 'left': this.tryTurn(-1); break;
+      case 'right': this.tryTurn(1); break;
+      case 'strafeLeft': this.tryMove(((this.player.dir + 3) % 4) as Dir); break;
+      case 'strafeRight': this.tryMove(((this.player.dir + 1) % 4) as Dir); break;
+      case 'a': this.performPrimaryAction(); break;
+      case 'b':
+        this.blockHeld = true;
+        this.performBlock();
+        break;
+    }
+  }
+
+  public handleButtonUp(btn: VirtualButton): void {
+    if (btn === 'b') {
+      this.blockHeld = false;
+      this.player.blockActive = false;
+    }
+  }
+
+  public castSpell(): void {
+    if (this.mode !== 'PLAYING') return;
+    audio.unlock();
+    const p = this.player;
+    const sp = SPELLS[p.spell];
+    const mpCost = this.getSpellMpCost(p.spell);
+    const dmgMult = this.getSpellDmgMult();
+    if (p.spellCooldown > 0) { audio.sfxBump(); return; }
+    if (p.spell === 'mend' && p.hp >= p.maxHp && p.poisonTimer <= 0) {
+      audio.sfxBump();
+      this.addFloat('FULL HP', SCREEN_W / 2, 42, 2);
+      return;
+    }
+    if (p.mp < mpCost) {
+      audio.sfxBump();
+      this.addFloat('LOW MP', SCREEN_W / 2, 42, 2);
+      return;
+    }
+
+    p.mp -= mpCost;
+    p.spellCooldown = sp.cooldown;
+    p.castFlash = 0.7;
+    p.recoil = 0.55;
+    p.spellsCast += 1;
+    if (p.spellsCast >= 5) this.unlockAchievement('spell_weaver');
+
+    if (p.spell === 'firebolt') {
+      audio.sfxFireball();
+      this.projectiles.push({
+        id: this.nextProjId++,
+        x: p.x + DIR_DX[p.dir] * 0.4,
+        y: p.y + DIR_DY[p.dir] * 0.4,
+        vx: DIR_DX[p.dir] * 5.6,
+        vy: DIR_DY[p.dir] * 5.6,
+        fromPlayer: true,
+        dmg: Math.round((p.atk + 11) * dmgMult),
+        life: 1.6,
+        kind: 'fire',
+      });
+      this.spawnParticles(SCREEN_W / 2, 48, 10, 3);
+      this.addFloat('FIREBOLT!', SCREEN_W / 2, 34, 3);
+    } else if (p.spell === 'frost') {
+      audio.sfxSpellFrost();
+      this.screenFlash = 0.45;
+      this.screenFlashShade = 3;
+      this.spawnParticles(SCREEN_W / 2, 48, 16, 3);
+      let hitCount = 0;
+      let comboTriggered = false;
+      for (const e of this.floor.enemies) {
+        if (e.state === 'dead') continue;
+        if (Math.hypot(e.x - p.x, e.y - p.y) <= 3.6 && this.hasLineOfSight(p.x, p.y, e.x, e.y)) {
+          if ((e.burnTimer ?? 0) > 0) {
+            this.triggerElementalCombo(e, 'steam');
+            comboTriggered = true;
+          } else if ((e.shockTimer ?? 0) > 0) {
+            this.triggerElementalCombo(e, 'conduct');
+            comboTriggered = true;
+          } else {
+            e.state = 'frozen';
+            e.telegraphKind = undefined;
+            e.timer = 2.6;
+            this.damageEnemy(e, Math.max(4, Math.round(p.atk * 0.9 * dmgMult)), false);
+          }
+          hitCount++;
+          if (this.mode !== 'PLAYING') break;
+        }
+      }
+      if (!comboTriggered) this.addFloat(hitCount > 0 ? 'FROZEN!' : 'FROST NOVA', SCREEN_W / 2, 34, 3);
+    } else if (p.spell === 'mend') {
+      audio.sfxHeal();
+      const heal = Math.min(2, p.maxHp - p.hp);
+      p.hp += Math.max(0, heal);
+      p.poisonTimer = 0;
+      p.healFlash = 0.45;
+      this.setMood('grin', 0.8);
+      this.spawnParticles(SCREEN_W / 2, VIEW_H - 12, 12, 3);
+      this.addFloat(heal > 0 ? `+${heal} HP` : 'CURED', SCREEN_W / 2, 36, 3);
+    } else if (p.spell === 'thunder') {
+      audio.sfxSpellThunder();
+      this.lightningFlash = 0.25;
+      this.screenFlash = 0.55;
+      this.screenFlashShade = 3;
+      this.shake(3.0, 0.2);
+      const fx = p.gx + DIR_DX[p.dir];
+      const fy = p.gy + DIR_DY[p.dir];
+      let target: Enemy | undefined;
+      for (let dist = 1; dist <= 4; dist++) {
+        const tx = p.gx + DIR_DX[p.dir] * dist;
+        const ty = p.gy + DIR_DY[p.dir] * dist;
+        const found = this.findEnemyAt(tx, ty);
+        if (found) { target = found; break; }
+        if (isTileBlockingMove(this.floor, tx, ty)) break;
+      }
+      if (!target) {
+        target = this.floor.enemies.find(
+          (e) =>
+            e.state !== 'dead' &&
+            Math.hypot(e.gx - fx, e.gy - fy) < 2.2 &&
+            this.hasLineOfSight(p.x, p.y, e.x, e.y)
+        );
+      }
+      if (target) {
+        if (target.state === 'frozen') {
+          this.triggerElementalCombo(target, 'shatter');
+        } else if ((target.burnTimer ?? 0) > 0) {
+          this.triggerElementalCombo(target, 'overload');
+        } else {
+          target.shockTimer = 4.2;
+          this.damageEnemy(target, Math.round((p.atk + 16) * dmgMult), true);
+        }
+      } else {
+        this.addFloat('SMITE!', SCREEN_W / 2, 34, 3);
+      }
+    }
+    this.emitHud();
+  }
+
+  private triggerElementalCombo(
+    target: Enemy,
+    kind: 'steam' | 'shatter' | 'overload' | 'conduct'
+  ): void {
+    const p = this.player;
+    p.combosHit += 1;
+    this.save.totalCombos += 1;
+    writeSave(this.save);
+    this.addScore(140);
+    this.unlockAchievement('combo_master');
+    audio.sfxCombo(kind);
+    this.hitStop = 0.075;
+    this.screenFlash = 0.62;
+    this.screenFlashShade = 3;
+    this.shake(kind === 'overload' ? 4.0 : 3.2, 0.25);
+    this.spawnParticles(SCREEN_W / 2, 48, 22, 3);
+
+    const floorBonus = this.floor.level * 2;
+    if (kind === 'steam') {
+      target.burnTimer = 0;
+      target.state = 'stagger';
+      target.telegraphKind = undefined;
+      target.timer = 2.6;
+      const burst = Math.round(12 + floorBonus);
+      this.damageEnemy(target, burst, true, false, `STEAM -${burst}`);
+      // Blind/stagger nearby foes in the steam cloud
+      for (const other of this.floor.enemies) {
+        if (other.id === target.id || other.state === 'dead') continue;
+        if (Math.hypot(other.x - target.x, other.y - target.y) <= 2.6) {
+          other.state = 'stagger';
+          other.telegraphKind = undefined;
+          other.timer = 2.2;
+          this.damageEnemy(other, Math.round(6 + this.floor.level), false, true);
+          if (this.mode !== 'PLAYING') return;
+        }
+      }
+    } else if (kind === 'shatter') {
+      target.state = 'stagger';
+      target.telegraphKind = undefined;
+      target.timer = 1.4;
+      const bonus = Math.min(42, Math.round(target.maxHp * 0.28) + 12 + floorBonus);
+      this.damageEnemy(target, bonus, true, false, `SHATR -${bonus}`);
+    } else if (kind === 'overload') {
+      target.burnTimer = 0;
+      target.shockTimer = 0;
+      const blast = Math.round(14 + floorBonus);
+      this.damageEnemy(target, blast, true, false, `BOOM -${blast}`);
+      for (const other of this.floor.enemies) {
+        if (other.id === target.id || other.state === 'dead') continue;
+        if (Math.hypot(other.x - target.x, other.y - target.y) <= 2.5) {
+          other.state = 'stagger';
+          other.telegraphKind = undefined;
+          other.timer = 1.4;
+          this.damageEnemy(other, Math.round(10 + this.floor.level), true, true);
+          if (this.mode !== 'PLAYING') return;
+        }
+      }
+    } else {
+      target.shockTimer = 0;
+      target.state = 'frozen';
+      target.telegraphKind = undefined;
+      target.timer = 2.8;
+      const z = Math.round(10 + floorBonus);
+      this.damageEnemy(target, z, true, false, `CNDCT -${z}`);
+      // Arc lightning to nearest other foe
+      let closest: Enemy | null = null;
+      let bestD = 3.9;
+      for (const other of this.floor.enemies) {
+        if (other.id === target.id || other.state === 'dead') continue;
+        const d = Math.hypot(other.x - target.x, other.y - target.y);
+        if (d < bestD) { bestD = d; closest = other; }
+      }
+      if (closest && this.mode === 'PLAYING') {
+        closest.shockTimer = 3.0;
+        this.damageEnemy(closest, Math.round(9 + this.floor.level), false, true, 'ARC!');
+      }
+    }
+  }
+
+  public usePotion(): void {
+    if (this.mode !== 'PLAYING') return;
+    audio.unlock();
+    if (this.player.potions <= 0 || (this.player.hp >= this.player.maxHp && this.player.poisonTimer <= 0)) {
+      audio.sfxBump();
+      return;
+    }
+    this.player.potions -= 1;
+    const heal = Math.min(3, this.player.maxHp - this.player.hp);
+    this.player.hp += heal;
+    this.player.poisonTimer = 0; // Potion cures poison!
+    this.player.healFlash = 0.4;
+    this.setMood('grin', 0.9);
+    audio.sfxHeal();
+    this.addFloat(heal > 0 ? `+${heal} HP` : 'CURED', SCREEN_W / 2, 34, 3);
+    this.spawnParticles(SCREEN_W / 2, VIEW_H - 12, 10, 3);
+    this.emitHud();
+  }
+
+  private setMood(mood: PlayerState['mood'], dur: number): void {
+    this.player.mood = mood;
+    this.player.moodTimer = dur;
+  }
+
+  private shake(mag: number, dur: number): void {
+    this.shakeMag = Math.max(this.shakeMag, mag);
+    this.shakeTimer = Math.max(this.shakeTimer, dur);
+  }
+
+  private addFloat(text: string, x: number, y: number, color: 0 | 1 | 2 | 3 = 3): void {
+    this.floatingTexts.push({ text, x, y, vy: -20, life: 0.78, maxLife: 0.78, color });
+  }
+
+  private spawnParticles(cx: number, cy: number, count: number, color: 0 | 1 | 2 | 3): void {
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 25 + Math.random() * 65;
+      this.particles.push({
+        x: cx, y: cy, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - 12,
+        size: Math.random() > 0.45 ? 2 : 1, life: 0.28 + Math.random() * 0.24, maxLife: 0.5, color,
+      });
+    }
+  }
+
+  private tryTurn(delta: -1 | 1): void {
+    const p = this.player;
+    p.fromX = p.x;
+    p.fromY = p.y;
+    p.fromAngle = p.angle;
+    p.dir = ((p.dir + delta + 4) % 4) as Dir;
+    p.moveT = this.smoothSteps ? 0 : 1;
+    p.moveDur = 0.14;
+    if (!this.smoothSteps) p.angle = DIR_ANGLE[p.dir];
+    audio.sfxTurn();
+  }
+
+  private findEnemyAt(gx: number, gy: number): Enemy | undefined {
+    return this.floor.enemies.find((e) => e.state !== 'dead' && e.gx === gx && e.gy === gy);
+  }
+
+  private findPropAt(gx: number, gy: number) {
+    const interactive = this.floor.props.find(
+      (p) =>
+        p.gx === gx &&
+        p.gy === gy &&
+        (p.kind === 'merchant' ||
+          p.kind === 'npc_smith' ||
+          p.kind === 'npc_healer' ||
+          p.kind === 'npc_gambler' ||
+          p.kind === 'altar' ||
+          p.kind === 'lore_tablet' ||
+          p.kind === 'lever' ||
+          p.kind === 'chest' ||
+          p.kind === 'mimic_chest' ||
+          p.kind === 'shrine' ||
+          p.kind === 'urn')
+    );
+    if (interactive) return interactive;
+    return this.floor.props.find((p) => p.gx === gx && p.gy === gy && p.kind !== 'torch' && p.kind !== 'bones');
+  }
+
+  private hasSolidPropAt(gx: number, gy: number): boolean {
+    return this.floor.props.some(
+      (pr) =>
+        pr.gx === gx &&
+        pr.gy === gy &&
+        (pr.kind === 'merchant' ||
+          pr.kind === 'npc_smith' ||
+          pr.kind === 'npc_healer' ||
+          pr.kind === 'npc_gambler' ||
+          pr.kind === 'altar' ||
+          pr.kind === 'altar_used' ||
+          pr.kind === 'lore_tablet' ||
+          pr.kind === 'urn' ||
+          pr.kind === 'chest' ||
+          pr.kind === 'chest_open' ||
+          pr.kind === 'mimic_chest' ||
+          pr.kind === 'shrine' ||
+          pr.kind === 'shrine_used' ||
+          pr.kind === 'lever' ||
+          pr.kind === 'lever_on')
+    );
+  }
+
+  private hasLineOfSight(x1: number, y1: number, x2: number, y2: number): boolean {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const dist = Math.hypot(dx, dy);
+    const steps = Math.ceil(dist * 4);
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const gx = Math.floor(x1 + dx * t);
+      const gy = Math.floor(y1 + dy * t);
+      if (isTileBlockingMove(this.floor, gx, gy)) return false;
+    }
+    return true;
+  }
+
+  private tryMove(dir: Dir): void {
+    const p = this.player;
+    const nx = p.gx + DIR_DX[dir];
+    const ny = p.gy + DIR_DY[dir];
+
+    const blockingEnemy = this.findEnemyAt(nx, ny);
+    const blockingProp = this.hasSolidPropAt(nx, ny);
+    if (isTileBlockingMove(this.floor, nx, ny) || blockingEnemy || blockingProp) {
+      p.bumpX = DIR_DX[dir] * 0.08;
+      p.bumpY = DIR_DY[dir] * 0.08;
+      audio.sfxBump();
+      this.shake(1.2, 0.08);
+      return;
+    }
+
+    p.fromX = p.x;
+    p.fromY = p.y;
+    p.fromAngle = p.angle;
+    p.gx = nx;
+    p.gy = ny;
+    p.moveT = this.smoothSteps ? 0 : 1;
+    p.moveDur = 0.17;
+    if (!this.smoothSteps) {
+      p.x = nx + 0.5;
+      p.y = ny + 0.5;
+    }
+    p.bobPhase += 2.2;
+    audio.sfxStep();
+
+    const rad = p.passiveRelics.includes('lantern') ? 3 : 2;
+    revealAround(this.floor, nx, ny, rad);
+    this.collectPickupAt(nx, ny);
+
+    if (this.floor.tiles[ny][nx] === TileType.Trap) {
+      const key = `${nx},${ny}`;
+      const cycle = ((this.floor.trapTimers[key] ?? 0) + this.time) % 2.4;
+      if (cycle > 1.45) {
+        this.damagePlayer(1, 'SPIKE!');
+        p.invulnTimer = 0.95;
+        if (this.mode !== 'PLAYING') return;
+      }
+    }
+
+    // Check pressure plate step trigger!
+    const plate = this.floor.props.find((pr) => pr.gx === nx && pr.gy === ny && pr.kind === 'plate');
+    if (plate) {
+      plate.kind = 'plate_on';
+      audio.sfxPlate();
+      this.triggerGateLinks(nx, ny, 'PLATE!');
+    }
+    this.emitHud();
+  }
+
+  private triggerGateLinks(tx: number, ty: number, label: string): void {
+    const key = `${tx},${ty}`;
+    const targets = this.floor.gateLinks?.[key] ?? [];
+    let opened = 0;
+    for (const gKey of targets) {
+      const [gx, gy] = gKey.split(',').map(Number);
+      if (this.floor.tiles[gy]?.[gx] === TileType.Gate && !this.floor.doorOpening[gKey]) {
+        this.floor.doorOpening[gKey] = true;
+        opened++;
+      }
+    }
+    if (opened > 0) {
+      audio.sfxGate();
+      this.shake(2.4, 0.28);
+      this.addScore(110);
+      this.addFloat('GATE OPEN!', SCREEN_W / 2, 36, 3);
+      this.toastQueue.push('GATE RAISED');
+    } else {
+      this.addFloat(label, SCREEN_W / 2, 42, 3);
+    }
+  }
+
+  private collectPickupAt(gx: number, gy: number): void {
+    const idx = this.floor.props.findIndex(
+      (pr) =>
+        pr.gx === gx &&
+        pr.gy === gy &&
+        (pr.kind === 'gold' || pr.kind === 'key' || pr.kind === 'potion' || pr.kind === 'ether' || pr.kind === 'relic')
+    );
+    if (idx < 0) return;
+    const pr = this.floor.props[idx];
+    this.floor.props.splice(idx, 1);
+
+    if (pr.kind === 'gold') {
+      this.player.gold += 18;
+      this.addScore(50);
+      if (this.player.gold >= 200) this.unlockAchievement('rich_raider');
+      this.setMood('grin', 0.5);
+      audio.sfxPickup();
+      this.addFloat('+18G', SCREEN_W / 2, 42, 3);
+    } else if (pr.kind === 'key') {
+      this.player.keys += 1;
+      this.addScore(100);
+      this.setMood('grin', 0.8);
+      audio.sfxKey();
+      this.addFloat('KEY!', SCREEN_W / 2, 40, 3);
+    } else if (pr.kind === 'potion') {
+      this.player.potions += 1;
+      this.addScore(60);
+      this.setMood('grin', 0.6);
+      audio.sfxPickup();
+      this.addFloat('+POTION', SCREEN_W / 2, 40, 3);
+    } else if (pr.kind === 'ether') {
+      this.player.mp = this.player.maxMp;
+      this.addScore(70);
+      this.setMood('grin', 0.6);
+      audio.sfxHeal();
+      this.addFloat('FULL MP!', SCREEN_W / 2, 40, 3);
+    } else if (pr.kind === 'relic') {
+      this.player.relics += 1;
+      this.player.gold += 45;
+      this.addScore(260);
+      if (this.player.gold >= 200) this.unlockAchievement('rich_raider');
+      const passive = this.grantPassiveRelic();
+      this.setMood('grin', 1.1);
+      audio.sfxSecret();
+      this.addFloat(passive ? RELICS[passive].short : 'RELIC!', SCREEN_W / 2, 38, 3);
+      this.spawnParticles(SCREEN_W / 2, 46, 14, 3);
+    }
+    this.emitHud();
+  }
+
+  private equipOffhand(off: OffhandKind): void {
+    const p = this.player;
+    const cls = HERO_CLASSES[p.heroClass];
+    if (p.offhand === 'dagger' && off !== 'dagger') p.critChance = Math.max(0.05, p.critChance - 0.1);
+    if (off === 'dagger' && p.offhand !== 'dagger') p.critChance += 0.1;
+    p.offhand = off;
+    const baseShield = p.heroClass === 'knight' ? 2 : 1;
+    p.shieldTier = off === 'tower' ? Math.max(baseShield, 3) : baseShield;
+    p.parryBonus = off === 'tower' ? Math.max(cls.parryBonus, 0.12) : cls.parryBonus;
+    if (off === 'dagger' || off === 'torchblade') {
+      this.unlockAchievement('dual_wielder');
+    }
+  }
+
+  private equipArmor(arm: ArmorKind): void {
+    const p = this.player;
+    const prevHpBonus = p.armor === 'leather' || p.armor === 'dragonscale' ? 2 : 0;
+    const nextHpBonus = arm === 'leather' || arm === 'dragonscale' ? 2 : 0;
+    const prevCritBonus = p.armor === 'shadowcloak' ? 0.12 : 0;
+    const nextCritBonus = arm === 'shadowcloak' ? 0.12 : 0;
+    const diff = nextHpBonus - prevHpBonus;
+    p.armor = arm;
+    if (diff !== 0) {
+      p.maxHp = Math.max(3, p.maxHp + diff);
+      p.hp = Math.max(1, Math.min(p.maxHp, p.hp + Math.max(0, diff)));
+    }
+    p.critChance = Math.max(0.05, p.critChance + (nextCritBonus - prevCritBonus));
+    const baseStam = p.heroClass === 'rogue' ? 54 : 38;
+    p.staminaRegen = arm === 'leather' ? Math.max(baseStam, 46) : baseStam;
+    if (arm === 'shadowcloak' || arm === 'dragonscale') {
+      p.poisonTimer = 0;
+    }
+  }
+
+  private openShop(): void {
+    const missingSpell = (['firebolt', 'frost', 'mend', 'thunder'] as SpellId[]).find(
+      (s) => !this.player.spellsUnlocked.includes(s)
+    );
+    const missingRelic = RELIC_ORDER.find((r) => !this.player.passiveRelics.includes(r));
+    const missingOffhand = (['dagger', 'torchblade', 'tower', 'grimoire'] as OffhandKind[]).find(
+      (o) => o !== this.player.offhand
+    );
+    const missingArmor = (['ironplate', 'shadowcloak', 'dragonscale'] as ArmorKind[]).find(
+      (a) => a !== this.player.armor && (a !== 'ironplate' || this.player.armor === 'tunic' || this.player.armor === 'leather')
+    );
+
+    if (this.shopItems.length === 0) {
+      this.shopItems = [
+        { id: 'potion', title: 'HP POTION', desc: '+1 POTION', cost: 25 },
+        { id: 'key', title: 'BRASS KEY', desc: 'UNLOCK GATE', cost: 40 },
+        missingOffhand
+          ? { id: `offhand:${missingOffhand}`, title: OFFHAND_META[missingOffhand].name.toUpperCase(), desc: 'OFFHAND', cost: 65 }
+          : missingRelic
+            ? { id: `relic:${missingRelic}`, title: RELICS[missingRelic].name.toUpperCase(), desc: 'PASSIVE', cost: 60 }
+            : { id: 'heart', title: 'VITAL ELIXIR', desc: '+1 MAX HP', cost: 65 },
+        missingArmor
+          ? { id: `armor:${missingArmor}`, title: ARMOR_META[missingArmor].name.toUpperCase(), desc: 'ARMOR', cost: 72 }
+          : missingSpell
+            ? { id: `spell:${missingSpell}`, title: `TOME ${SPELLS[missingSpell].short}`, desc: 'NEW SPELL', cost: 55 }
+            : { id: 'blade', title: 'WHETSTONE', desc: '+3 ATK', cost: 60 },
+      ];
+    } else {
+      // Refresh any unsold item the player already acquired elsewhere (e.g. chest/boss)
+      this.shopItems = this.shopItems.map((it) => {
+        if (it.sold) return it;
+        if (it.id.startsWith('relic:') && this.player.passiveRelics.includes(it.id.slice(6) as RelicId)) {
+          return { id: 'heart', title: 'VITAL ELIXIR', desc: '+1 MAX HP', cost: 65 };
+        }
+        if (it.id.startsWith('spell:') && this.player.spellsUnlocked.includes(it.id.slice(6) as SpellId)) {
+          return { id: 'blade', title: 'WHETSTONE', desc: '+3 ATK', cost: 60 };
+        }
+        if (it.id.startsWith('offhand:') && this.player.offhand === it.id.slice(8)) {
+          return { id: 'blade', title: 'WHETSTONE', desc: '+3 ATK', cost: 60 };
+        }
+        if (it.id.startsWith('armor:') && this.player.armor === it.id.slice(6)) {
+          return { id: 'heart', title: 'VITAL ELIXIR', desc: '+1 MAX HP', cost: 65 };
+        }
+        return it;
+      });
+    }
+    this.shopIndex = 0;
+    this.overlayCooldown = 0.2;
+    this.mode = 'SHOP';
+    audio.sfxMerchant();
+    this.emitHud();
+  }
+
+  private buyShopItem(item: ShopItem): void {
+    if (!item || item.sold) { audio.sfxBump(); return; }
+    if (this.player.gold < item.cost) {
+      audio.sfxBump();
+      this.addFloat('NEED GOLD', SCREEN_W / 2, 42, 2);
+      return;
+    }
+    this.player.gold -= item.cost;
+    item.sold = true;
+    audio.sfxBuy();
+    this.unlockAchievement('shopper');
+
+    if (item.id === 'potion') this.player.potions += 1;
+    else if (item.id === 'key') this.player.keys += 1;
+    else if (item.id === 'heart') {
+      this.player.maxHp += 1;
+      this.player.hp = Math.min(this.player.maxHp, this.player.hp + 2);
+    } else if (item.id === 'blade') this.player.atk += 3;
+    else if (item.id.startsWith('offhand:')) {
+      this.equipOffhand(item.id.slice(8) as OffhandKind);
+    } else if (item.id.startsWith('armor:')) {
+      this.equipArmor(item.id.slice(6) as ArmorKind);
+    } else if (item.id.startsWith('relic:')) {
+      const r = item.id.slice(6) as RelicId;
+      if (!this.player.passiveRelics.includes(r)) this.player.passiveRelics.push(r);
+      if (r === 'lantern') revealAround(this.floor, this.player.gx, this.player.gy, 4);
+    } else if (item.id.startsWith('spell:')) {
+      const sp = item.id.slice(6) as SpellId;
+      if (!this.player.spellsUnlocked.includes(sp)) this.player.spellsUnlocked.push(sp);
+      this.player.spell = sp;
+    }
+    this.setMood('grin', 0.8);
+    this.emitHud();
+  }
+
+  private getContextPrompt(): string | null {
+    const p = this.player;
+    const fx = p.gx + DIR_DX[p.dir];
+    const fy = p.gy + DIR_DY[p.dir];
+    if (fx < 0 || fy < 0 || fx >= this.floor.width || fy >= this.floor.height) return null;
+
+    const tile = this.floor.tiles[fy][fx];
+    if (tile === TileType.Door) return 'A: OPEN DOOR';
+    if (tile === TileType.Gate) return 'USE LEVER/PLATE';
+    if (tile === TileType.LockedDoor) return p.keys > 0 ? 'A: UNLOCK' : 'LOCKED (KEY)';
+    if (tile === TileType.Stairs) {
+      const bossAlive = this.floor.enemies.some((e) => e.isBoss && e.state !== 'dead');
+      return bossAlive ? 'DEFEAT BOSS' : 'A: DESCEND';
+    }
+    if (tile === TileType.Secret) return 'A: CRACKED..';
+
+    const pr = this.findPropAt(fx, fy);
+    if (pr?.kind === 'merchant') return 'A: SHOP';
+    if (pr?.kind === 'npc_smith') return 'A: SMITH';
+    if (pr?.kind === 'npc_healer') return 'A: HEALER';
+    if (pr?.kind === 'npc_gambler') return 'A: GAMBLE';
+    if (pr?.kind === 'altar') return 'A: ALTAR';
+    if (pr?.kind === 'lore_tablet') return 'A: READ';
+    if (pr?.kind === 'lever') return 'A: PULL';
+    if (pr?.kind === 'urn') return 'A: SMASH';
+    if (pr?.kind === 'chest' || pr?.kind === 'mimic_chest') return 'A: OPEN';
+    if (pr?.kind === 'shrine') return 'A: HEAL';
+    return null;
+  }
+
+  private openEncounter(pr: FloorData['props'][number], silent = false, keepIndex = false): void {
+    const p = this.player;
+    let enc: EncounterState | null = null;
+    if (pr.kind === 'altar') {
+      if (!silent) audio.sfxAltar();
+      enc = {
+        kind: 'altar',
+        title: 'CURSED ALTAR',
+        lines: ['POWER DEMANDS A TOLL.'],
+        propId: pr.id,
+        options: [
+          { id: 'blood', label: 'BLOOD PACT', sub: '-1 HPMAX  +2 ATK', disabled: p.maxHp <= 2 },
+          { id: 'greed', label: 'GREED SEAL', sub: '+110G  +FOE SPD' },
+          { id: 'mana', label: 'MANA WELL', sub: '+25MPMAX -1HP', disabled: p.hp <= 1 },
+          { id: 'leave', label: 'WALK AWAY', sub: 'NO PENALTY' },
+        ],
+      };
+    } else if (pr.kind === 'npc_smith') {
+      if (!silent) audio.sfxMerchant();
+      enc = {
+        kind: 'smith',
+        title: 'IRON SMITH',
+        lines: ['STEEL FOR GOLD.'],
+        propId: pr.id,
+        options: [
+          { id: 'smith_atk', label: 'FORGE EDGE', sub: '+2 ATK', cost: 45, disabled: p.gold < 45 },
+          { id: 'smith_crit', label: 'HONE BLADE', sub: '+6% CRIT', cost: 40, disabled: p.gold < 40 },
+          { id: 'smith_hp', label: 'TEMPER MAIL', sub: '+1 HPMAX', cost: 50, disabled: p.gold < 50 },
+          { id: 'leave', label: 'LEAVE', sub: '' },
+        ],
+      };
+    } else if (pr.kind === 'npc_healer') {
+      if (!silent) audio.sfxHeal();
+      const alreadyFull = p.hp >= p.maxHp && p.poisonTimer <= 0;
+      enc = {
+        kind: 'healer',
+        title: 'CRYPT HEALER',
+        lines: ['REST YOUR BONES.'],
+        propId: pr.id,
+        options: [
+          { id: 'heal_full', label: 'FULL MEND', sub: alreadyFull ? 'ALREADY FULL' : 'FULL HP & CURE', cost: 30, disabled: alreadyFull || p.gold < 30 },
+          { id: 'heal_mp', label: 'BREW ELIXIR', sub: 'FULL MP +1 POT', cost: 25, disabled: p.gold < 25 },
+          { id: 'heal_free', label: 'BLESSING', sub: pr.used ? 'USED' : '+2 HP FREE', disabled: Boolean(pr.used) },
+          { id: 'leave', label: 'LEAVE', sub: '' },
+        ],
+      };
+    } else if (pr.kind === 'npc_gambler') {
+      if (!silent) audio.sfxMerchant();
+      enc = {
+        kind: 'gambler',
+        title: 'COIN ROGUE',
+        lines: ['DOUBLE OR DUST?'],
+        propId: pr.id,
+        options: [
+          { id: 'bet_25', label: 'FLIP 25G', sub: 'WIN +50G (52%)', cost: 25, disabled: p.gold < 25 },
+          { id: 'bet_50', label: 'FLIP 50G', sub: 'WIN +100G+POT', cost: 50, disabled: p.gold < 50 },
+          { id: 'buy_luck', label: 'LUCKY CHARM', sub: pr.used ? 'SOLD' : 'RELIC / +CRT', cost: 65, disabled: Boolean(pr.used) || p.gold < 65 },
+          { id: 'leave', label: 'LEAVE', sub: '' },
+        ],
+      };
+    } else if (pr.kind === 'lore_tablet') {
+      audio.sfxLore();
+      const entry = LORE_ENTRIES.find((l) => l.id === pr.loreId) ?? LORE_ENTRIES[0];
+      const isNew = !this.save.loreFound.includes(entry.id);
+      if (isNew) {
+        this.save.loreFound.push(entry.id);
+        this.addScore(60);
+        p.mp = Math.min(p.maxMp, p.mp + 16);
+        this.save.campShards += 3;
+        writeSave(this.save);
+        if (this.save.loreFound.length >= 3) this.unlockAchievement('lore_keeper');
+        this.toastQueue.push(`LORE ${this.save.loreFound.length}/${LORE_ENTRIES.length}`);
+      }
+      enc = {
+        kind: 'lore',
+        title: entry.title.toUpperCase(),
+        lines: entry.screenLines,
+        propId: pr.id,
+        loreId: entry.id,
+        options: [{ id: 'leave', label: isNew ? 'CLOSE (+60)' : 'CLOSE', sub: '' }],
+      };
+    }
+    if (!enc) return;
+    this.encounter = enc;
+    this.encounterIndex = keepIndex ? Math.min(this.encounterIndex, enc.options.length - 1) : 0;
+    this.overlayCooldown = keepIndex ? 0.08 : 0.2;
+    this.mode = 'ENCOUNTER';
+    this.emitHud();
+  }
+
+  private resolveEncounterOption(optId: string): void {
+    const enc = this.encounter;
+    if (!enc) return;
+    const p = this.player;
+    const pr = this.floor.props.find((x) => x.id === enc.propId);
+    const opt = enc.options.find((o) => o.id === optId);
+    if (!opt || opt.disabled) {
+      audio.sfxBump();
+      return;
+    }
+
+    if (optId === 'leave') {
+      this.encounter = null;
+      this.mode = 'PLAYING';
+      audio.sfxClick();
+      this.emitHud();
+      return;
+    }
+
+    if (enc.kind === 'altar' && pr) {
+      pr.kind = 'altar_used';
+      p.altarPacts += 1;
+      this.unlockAchievement('pact_bearer');
+      audio.sfxAltar();
+      this.screenFlash = 0.55;
+      this.screenFlashShade = 0;
+      this.shake(3.0, 0.22);
+      if (optId === 'blood') {
+        p.maxHp = Math.max(2, p.maxHp - 1);
+        p.hp = Math.min(p.hp, p.maxHp);
+        p.atk += 2;
+        this.addScore(120);
+        this.addFloat('BLOOD +2ATK', SCREEN_W / 2, 34, 3);
+      } else if (optId === 'greed') {
+        p.gold += 110;
+        if (p.gold >= 200) this.unlockAchievement('rich_raider');
+        p.floorCurseSpeed = Math.min(1.45, p.floorCurseSpeed + 0.2);
+        this.addFloat('+110G CURSE', SCREEN_W / 2, 34, 3);
+      } else if (optId === 'mana') {
+        p.maxMp += 25;
+        p.mp = p.maxMp;
+        p.hp = Math.max(1, p.hp - 1);
+        this.addFloat('MANA +25', SCREEN_W / 2, 34, 3);
+      }
+      this.encounter = null;
+      this.mode = 'PLAYING';
+      this.emitHud();
+      return;
+    }
+
+    if (enc.kind === 'smith') {
+      const cost = opt.cost ?? 0;
+      if (p.gold < cost) { audio.sfxBump(); return; }
+      p.gold -= cost;
+      audio.sfxBuy();
+      if (optId === 'smith_atk') { p.atk += 2; this.addFloat('FORGED +2', SCREEN_W / 2, 34, 3); }
+      else if (optId === 'smith_crit') { p.critChance = Math.min(0.75, p.critChance + 0.06); this.addFloat('CRIT +6%', SCREEN_W / 2, 34, 3); }
+      else if (optId === 'smith_hp') { p.maxHp += 1; p.hp += 1; this.addFloat('HPMAX +1', SCREEN_W / 2, 34, 3); }
+      if (pr) this.openEncounter(pr, true, true);
+      else { this.encounter = null; this.mode = 'PLAYING'; this.emitHud(); }
+      return;
+    }
+
+    if (enc.kind === 'healer') {
+      const cost = opt.cost ?? 0;
+      if (p.gold < cost) { audio.sfxBump(); return; }
+      p.gold -= cost;
+      audio.sfxHeal();
+      p.healFlash = 0.45;
+      if (optId === 'heal_full') { p.hp = p.maxHp; p.poisonTimer = 0; this.addFloat('FULL HP!', SCREEN_W / 2, 34, 3); }
+      else if (optId === 'heal_mp') { p.mp = p.maxMp; p.potions += 1; this.addFloat('MP + POT', SCREEN_W / 2, 34, 3); }
+      else if (optId === 'heal_free') {
+        if (pr) pr.used = true;
+        p.hp = Math.min(p.maxHp, p.hp + 2);
+        p.poisonTimer = 0;
+        this.addFloat('BLESSED!', SCREEN_W / 2, 34, 3);
+      }
+      if (pr) this.openEncounter(pr, true, true);
+      else { this.encounter = null; this.mode = 'PLAYING'; this.emitHud(); }
+      return;
+    }
+
+    if (enc.kind === 'gambler') {
+      const cost = opt.cost ?? 0;
+      if (p.gold < cost) { audio.sfxBump(); return; }
+      p.gold -= cost;
+      if (optId === 'bet_25') {
+        const win = Math.random() < 0.52;
+        audio.sfxCoin(win);
+        if (win) {
+          p.gold += 50;
+          if (p.gold >= 200) this.unlockAchievement('rich_raider');
+          this.addFloat('WIN +50G!', SCREEN_W / 2, 34, 3);
+        } else {
+          this.addFloat('LOST -25G', SCREEN_W / 2, 34, 2);
+        }
+      } else if (optId === 'bet_50') {
+        const win = Math.random() < 0.45;
+        audio.sfxCoin(win);
+        if (win) {
+          p.gold += 100;
+          p.potions += 1;
+          if (p.gold >= 200) this.unlockAchievement('rich_raider');
+          this.addFloat('JACKPOT!', SCREEN_W / 2, 34, 3);
+        } else {
+          this.addFloat('LOST -50G', SCREEN_W / 2, 34, 2);
+        }
+      } else if (optId === 'buy_luck') {
+        if (pr) pr.used = true;
+        audio.sfxChest();
+        const r = this.grantPassiveRelic();
+        if (r) this.addFloat(RELICS[r].short, SCREEN_W / 2, 34, 3);
+        else { p.critChance = Math.min(0.8, p.critChance + 0.15); this.addFloat('CRIT +15%', SCREEN_W / 2, 34, 3); }
+      }
+      if (pr) this.openEncounter(pr, true, true);
+      else { this.encounter = null; this.mode = 'PLAYING'; this.emitHud(); }
+    }
+  }
+
+  private performPrimaryAction(): void {
+    const p = this.player;
+    const fx = p.gx + DIR_DX[p.dir];
+    const fy = p.gy + DIR_DY[p.dir];
+
+    const enemyInFront = this.findEnemyAt(fx, fy);
+    if (!enemyInFront && fx >= 0 && fy >= 0 && fx < this.floor.width && fy < this.floor.height) {
+      const tile = this.floor.tiles[fy][fx];
+      const key = `${fx},${fy}`;
+      if (tile === TileType.Door) {
+        if (!this.floor.doorOpening[key]) {
+          this.floor.doorOpening[key] = true;
+          audio.sfxDoor();
+          this.addFloat('OPENING', SCREEN_W / 2, 48, 2);
+        }
+        return;
+      }
+      if (tile === TileType.LockedDoor) {
+        if (this.floor.doorOpening[key]) return;
+        if (p.keys > 0) {
+          p.keys -= 1;
+          this.floor.doorOpening[key] = true;
+          audio.sfxKey();
+          this.addFloat('UNLOCKED!', SCREEN_W / 2, 46, 3);
+          this.emitHud();
+        } else {
+          audio.sfxBump();
+          this.addFloat('NEED KEY', SCREEN_W / 2, 48, 2);
+        }
+        return;
+      }
+      if (tile === TileType.Stairs) {
+        const bossAlive = this.floor.enemies.some((e) => e.isBoss && e.state !== 'dead');
+        if (bossAlive) {
+          audio.sfxBump();
+          this.addFloat('SLAY BOSS', SCREEN_W / 2, 48, 3);
+          return;
+        }
+        this.descendFloor();
+        return;
+      }
+
+      const pr = this.findPropAt(fx, fy);
+      if (pr?.kind === 'merchant') { this.openShop(); return; }
+      if (
+        pr?.kind === 'npc_smith' ||
+        pr?.kind === 'npc_healer' ||
+        pr?.kind === 'npc_gambler' ||
+        pr?.kind === 'altar' ||
+        pr?.kind === 'lore_tablet'
+      ) {
+        this.openEncounter(pr);
+        return;
+      }
+      if (pr?.kind === 'lever') {
+        pr.kind = 'lever_on';
+        audio.sfxLever();
+        this.triggerGateLinks(fx, fy, 'CLICK!');
+        this.emitHud();
+        return;
+      }
+      if (pr?.kind === 'urn') {
+        const idx = this.floor.props.indexOf(pr);
+        if (idx >= 0) this.floor.props.splice(idx, 1);
+        p.attackTimer = p.attackDur;
+        p.recoil = 0.4;
+        audio.sfxUrn();
+        this.advanceQuest('smash_urns', 1);
+        this.shake(1.8, 0.14);
+        this.spawnParticles(SCREEN_W / 2, 54, 14, 2);
+        const roll = Math.random();
+        if (roll < 0.45) {
+          p.gold += 14;
+          if (p.gold >= 200) this.unlockAchievement('rich_raider');
+          this.addScore(40);
+          this.addFloat('+14G', SCREEN_W / 2, 44, 3);
+        } else if (roll < 0.65) {
+          p.potions += 1;
+          this.addFloat('+POTION', SCREEN_W / 2, 44, 3);
+        } else if (roll < 0.85) {
+          p.mp = p.maxMp;
+          this.addFloat('FULL MP!', SCREEN_W / 2, 44, 3);
+        } else {
+          // Cheeky ambush spider inside the urn!
+          const sp = scaleEnemyForRun(
+            makeEnemy('spider', fx, fy, this.floor.level),
+            this.player.difficulty,
+            this.player.mutator
+          );
+          sp.actionCooldown = 0.55;
+          this.floor.enemies.push(sp);
+          audio.sfxMimic();
+          this.addFloat('SPIDER!', SCREEN_W / 2, 40, 3);
+        }
+        this.emitHud();
+        return;
+      }
+      if (pr?.kind === 'chest') {
+        pr.kind = 'chest_open';
+        audio.sfxChest();
+        p.gold += 38;
+        this.addScore(120);
+        if (p.gold >= 200) this.unlockAchievement('rich_raider');
+        this.setMood('grin', 1.0);
+        this.spawnParticles(SCREEN_W / 2, 54, 14, 3);
+        this.presentUpgradeChoice();
+        return;
+      }
+      if (pr?.kind === 'mimic_chest') {
+        const idx = this.floor.props.indexOf(pr);
+        if (idx >= 0) this.floor.props.splice(idx, 1);
+        this.floor.enemies.push(
+          spawnMimicAt(fx, fy, this.floor.level, this.player.difficulty, this.player.mutator)
+        );
+        audio.sfxMimic();
+        this.shake(3.5, 0.28);
+        this.screenFlash = 0.7;
+        this.screenFlashShade = 3;
+        this.setMood('hit', 0.8);
+        this.addFloat('MIMIC!', SCREEN_W / 2, 34, 3);
+        return;
+      }
+      if (pr?.kind === 'shrine') {
+        pr.kind = 'shrine_used';
+        p.hp = p.maxHp;
+        p.mp = p.maxMp;
+        p.stamina = p.maxStamina;
+        p.poisonTimer = 0;
+        p.healFlash = 0.55;
+        this.setMood('grin', 1.0);
+        audio.sfxHeal();
+        this.addFloat('RESTORED!', SCREEN_W / 2, 38, 3);
+        this.spawnParticles(SCREEN_W / 2, 50, 16, 3);
+        this.emitHud();
+        return;
+      }
+    }
+
+    if (p.attackTimer > 0) return;
+    if (p.stamina < 13) { audio.sfxBump(); return; }
+
+    p.stamina = Math.max(0, p.stamina - 13);
+    p.attackTimer = p.attackDur;
+    p.attackCombo = (p.attackCombo + 1) % 3;
+    p.recoil = 0.35;
+    audio.sfxSlash(p.attackCombo);
+
+    if (
+      fx >= 0 && fy >= 0 && fx < this.floor.width && fy < this.floor.height &&
+      this.floor.tiles[fy][fx] === TileType.Secret
+    ) {
+      this.floor.tiles[fy][fx] = TileType.Empty;
+      this.floor.secretFound = true;
+      p.secrets += 1;
+      this.addScore(300);
+      this.save.totalSecrets += 1;
+      this.save.campShards += 5;
+      this.advanceQuest('crack_secrets', 1);
+      this.unlockAchievement('secret_finder');
+      revealAround(this.floor, fx, fy, 3);
+      audio.sfxSecret();
+      this.shake(3.0, 0.25);
+      this.spawnParticles(SCREEN_W / 2, 52, 18, 2);
+      this.addFloat('SECRET!', SCREEN_W / 2, 36, 3);
+      this.setMood('grin', 1.1);
+      this.emitHud();
+      return;
+    }
+
+    for (const proj of this.projectiles) {
+      if (proj.fromPlayer) continue;
+      const dx = proj.x - p.x;
+      const dy = proj.y - p.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 1.6) {
+        const dot = (dx * DIR_DX[p.dir] + dy * DIR_DY[p.dir]) / Math.max(0.01, dist);
+        if (dot < 0.2 && dist > 0.65) continue;
+        proj.fromPlayer = true;
+        proj.life = 2.0;
+        proj.vx = DIR_DX[p.dir] * 6;
+        proj.vy = DIR_DY[p.dir] * 6;
+        proj.dmg = p.atk + 6;
+        audio.sfxParry();
+        this.addFloat('DEFLECT!', SCREEN_W / 2, 38, 3);
+        this.spawnParticles(SCREEN_W / 2, 48, 10, 3);
+        return;
+      }
+    }
+
+    if (enemyInFront) {
+      const isCrit =
+        enemyInFront.state === 'stagger' ||
+        enemyInFront.state === 'frozen' ||
+        p.attackCombo === 2 ||
+        Math.random() < p.critChance;
+      if (enemyInFront.state === 'frozen' && isCrit && p.attackCombo === 2) {
+        this.triggerElementalCombo(enemyInFront, 'shatter');
+        return;
+      }
+      const dmg = Math.round(p.atk * (isCrit ? 1.85 : 1.0));
+      if (p.passiveRelics.includes('ember_ring') && Math.random() < 0.35) {
+        enemyInFront.burnTimer = 3.5;
+        enemyInFront.burnTick = 0.9;
+      }
+      if (p.weapon === 'frostaxe' && Math.random() < 0.28 && enemyInFront.state !== 'dead') {
+        enemyInFront.state = 'frozen';
+        enemyInFront.timer = 1.6;
+      }
+      if (p.weapon === 'bloodfang' && isCrit && p.hp < p.maxHp) {
+        p.hp = Math.min(p.maxHp, p.hp + 1);
+        this.addFloat('LEECH +1', SCREEN_W / 2, 54, 3);
+      }
+      this.damageEnemy(enemyInFront, dmg, isCrit);
+      // Dual-wield offhand follow-up strike!
+      if (this.mode === 'PLAYING' && enemyInFront.state !== 'dead' && this.isDualWield()) {
+        const offMult = p.offhand === 'dagger' ? 0.45 : 0.4;
+        const offDmg = Math.max(2, Math.round(p.atk * offMult));
+        if (p.offhand === 'torchblade') {
+          enemyInFront.burnTimer = 3.0;
+          enemyInFront.burnTick = 0.9;
+        }
+        this.damageEnemy(enemyInFront, offDmg, false, true, `OFF -${offDmg}`);
+      }
+    } else if (
+      (p.weapon === 'sunblade' || p.weapon === 'voidblade') &&
+      !isTileBlockingMove(this.floor, fx, fy)
+    ) {
+      const reach2 = this.findEnemyAt(fx + DIR_DX[p.dir], fy + DIR_DY[p.dir]);
+      if (reach2) this.damageEnemy(reach2, Math.round(p.atk * 0.85), false);
+    }
+  }
+
+  private performBlock(): void {
+    const p = this.player;
+    p.blockActive = true;
+    p.blockTimer = 0.28 + p.parryBonus;
+    p.mood = 'guard';
+    p.moodTimer = 0.28;
+    audio.sfxClick();
+  }
+
+  private damageEnemy(
+    e: Enemy,
+    dmg: number,
+    crit: boolean,
+    fromBurn = false,
+    customLabel?: string
+  ): void {
+    if (e.state === 'dead') return;
+    e.hp -= dmg;
+    e.hitFlash = 0.14;
+    if (e.state === 'stagger' && !fromBurn) {
+      e.state = 'idle';
+      e.timer = 0;
+    }
+
+    if ((e.kind === 'king' || e.kind === 'archon') && e.phase === 1 && e.hp > 0 && e.hp <= e.maxHp * 0.5) {
+      e.phase = 2;
+      e.speed = Math.max(0.45, Math.min(e.speed * 0.78, e.kind === 'archon' ? 0.78 : 0.82));
+      this.screenFlash = 0.65;
+      this.screenFlashShade = 3;
+      this.shake(3.8, 0.35);
+      audio.sfxMimic();
+      this.addFloat('PHASE II!', SCREEN_W / 2, 24, 3);
+    }
+
+    if (!fromBurn) {
+      audio.sfxHit(crit);
+      this.hitStop = crit ? 0.065 : 0.03;
+      this.player.recoil = crit ? 0.8 : 0.45;
+      this.shake(crit ? 2.8 : 1.6, crit ? 0.18 : 0.1);
+      this.spawnParticles(SCREEN_W / 2, 48, crit ? 14 : 8, 3);
+    }
+    this.addFloat(
+      customLabel ?? (fromBurn ? `BRN -${dmg}` : crit ? `CRIT ${dmg}!` : `-${dmg}`),
+      SCREEN_W / 2,
+      34,
+      3
+    );
+
+    if (e.hp <= 0) {
+      e.state = 'dead';
+      this.player.kills += 1;
+      this.player.gold += e.xpGold;
+      this.player.mp = Math.min(this.player.maxMp, this.player.mp + 10);
+      this.addScore(e.xpGold * (e.isBoss ? 10 : 5));
+      this.save.totalKills += 1;
+      this.save.campShards += e.isBoss ? 12 : 2;
+      this.save.bestiary[e.kind] = (this.save.bestiary[e.kind] ?? 0) + 1;
+      this.advanceQuest('slay_foes', 1);
+      if (e.kind === 'skeleton') this.advanceQuest('slay_skels', 1);
+      this.unlockAchievement('first_blood');
+      if (e.kind === 'mimic') this.unlockAchievement('mimic_slayer');
+      if (e.kind === 'warden') this.unlockAchievement('warden_bane');
+      if (e.kind === 'king') this.unlockAchievement('crypt_king');
+      if (e.kind === 'sentinel') this.unlockAchievement('frost_breaker');
+      if (e.kind === 'automaton') this.unlockAchievement('clock_smasher');
+      if (e.kind === 'archon') this.unlockAchievement('void_slayer');
+      if (this.player.gold >= 200) this.unlockAchievement('rich_raider');
+      writeSave(this.save);
+
+      // Vampire Fang passive relic heal every 3 kills!
+      if (this.player.passiveRelics.includes('fang')) {
+        this.player.killStreakForHeal += 1;
+        if (this.player.killStreakForHeal >= 3) {
+          this.player.killStreakForHeal = 0;
+          if (this.player.hp < this.player.maxHp) {
+            this.player.hp += 1;
+            this.addFloat('FANG +1', SCREEN_W / 2, 56, 3);
+          }
+        }
+      }
+
+      this.setMood('grin', 0.85);
+      audio.sfxEnemyDie();
+      this.spawnParticles(SCREEN_W / 2, 50, 20, 2);
+      this.addFloat(`+${e.xpGold}G`, SCREEN_W / 2, 46, 3);
+
+      if (e.kind === 'archon' && !this.runEndless) {
+        this.finishVictory();
+        return;
+      } else if (e.isBoss) {
+        this.player.keys += 1;
+        this.addFloat(`${e.name} DOWN`, SCREEN_W / 2, 26, 3);
+        audio.sfxVictory();
+        this.presentUpgradeChoice();
+      } else if (Math.random() < 0.25) {
+        this.player.potions += 1;
+        this.addFloat('+POTION', SCREEN_W / 2, 56, 2);
+      }
+      this.emitHud();
+    }
+  }
+
+  private damagePlayer(dmg: number, label = 'OUCH!', attacker?: Enemy): void {
+    const p = this.player;
+    const isHazard = label === 'PSN!' || label === 'SPIKE!';
+    if (p.invulnTimer > 0 && label !== 'PSN!') return;
+
+    if (p.blockActive && p.blockTimer > 0 && !isHazard) {
+      p.parries += 1;
+      this.addScore(75);
+      p.stamina = Math.min(p.maxStamina, p.stamina + 35);
+      p.mp = Math.min(p.maxMp, p.mp + 14);
+      this.save.totalParries += 1;
+      this.advanceQuest('parry_hits', 1);
+      if (this.save.totalParries >= 3) this.unlockAchievement('parry_ace');
+      audio.sfxParry();
+      this.hitStop = 0.08;
+      this.screenFlash = 0.55;
+      this.screenFlashShade = 3;
+      this.shake(2.2, 0.14);
+      this.setMood('grin', 0.7);
+      this.addFloat('PARRY!', SCREEN_W / 2, 34, 3);
+      this.spawnParticles(SCREEN_W / 2, 48, 12, 3);
+      for (const e of this.floor.enemies) {
+        if (e.state !== 'dead' && Math.abs(e.gx - p.gx) + Math.abs(e.gy - p.gy) <= 1) {
+          e.state = 'stagger';
+          e.timer = e.isBoss ? 2.4 : 2.0;
+          e.telegraphKind = undefined;
+          e.hitFlash = 0.2;
+          if (p.passiveRelics.includes('aegis_rune')) {
+            this.damageEnemy(e, 8, false, true, 'THRN -8');
+            if (this.mode !== 'PLAYING') return;
+          }
+        }
+      }
+      this.emitHud();
+      return;
+    }
+
+    if (p.blockActive && p.stamina >= 18 && !isHazard) {
+      p.stamina -= 18;
+      const reduced = Math.max(0, dmg - (p.shieldTier >= 2 ? 2 : 1));
+      audio.sfxBlock();
+      this.shake(1.8, 0.12);
+      if (reduced === 0) {
+        this.addFloat('BLOCKED', SCREEN_W / 2, 38, 2);
+        return;
+      }
+      dmg = reduced;
+      label = `BLOCK -${dmg}`;
+    }
+
+    // Apply Armor DEF reduction to non-poison hits (min 1 DMG)
+    const armorDef = this.getArmorDef();
+    if (armorDef > 0 && label !== 'PSN!' && dmg > 1) {
+      dmg = Math.max(1, dmg - armorDef);
+      if (label.startsWith('-')) label = `-${dmg}`;
+      else if (label.startsWith('BLOCK -')) label = `BLOCK -${dmg}`;
+      else if (label.startsWith('SLAM -')) label = `SLAM -${dmg}`;
+      else if (label === 'ZAP!') label = `ZAP -${dmg}`;
+    }
+
+    p.hp = Math.max(0, p.hp - dmg);
+    p.hurtFlash = 0.45;
+    if (label !== 'PSN!') p.invulnTimer = 0.5;
+    // Spider & Sporeling attacks inflict poison (unless immune via armor)!
+    if (
+      (attacker?.kind === 'spider' || attacker?.kind === 'sporeling') &&
+      !this.isPoisonImmune() &&
+      p.poisonTimer <= 0 &&
+      Math.random() < 0.55
+    ) {
+      p.poisonTimer = 6.5;
+      p.poisonTick = 2.4;
+      this.addFloat('POISONED!', SCREEN_W / 2, 48, 3);
+    }
+
+    this.setMood('hit', 0.55);
+    if (label === 'PSN!') audio.sfxTick();
+    else audio.sfxPlayerHurt();
+    this.shake(label === 'PSN!' ? 1.5 : 3.4, 0.2);
+    this.addFloat(label, SCREEN_W / 2, 36, 3);
+    this.emitHud();
+
+    if (p.hp <= 0) this.finishGameOver();
+  }
+
+  private presentUpgradeChoice(): void {
+    const pool: UpgradeChoice[] = [];
+    if (this.player.weapon === 'shortsword') pool.push({ id: 'cleaver', title: 'IRON CLEAVER', desc: '+5 ATK BLADE', icon: 'sword' });
+    else if (this.player.weapon === 'cleaver') pool.push({ id: 'sunblade', title: 'SUNBLADE', desc: '+7 ATK & REACH', icon: 'sword' });
+    else if (this.player.weapon === 'sunblade') pool.push({ id: 'voidblade', title: 'VOIDBLADE', desc: '+9 ATK +CRIT', icon: 'sword' });
+    else if (this.player.weapon === 'voidblade') pool.push({ id: 'frostaxe', title: 'FROST AXE', desc: '+11 ATK CHILL', icon: 'sword' });
+    else if (this.player.weapon === 'frostaxe') pool.push({ id: 'bloodfang', title: 'BLOODFANG', desc: '+10 ATK LEECH', icon: 'sword' });
+    else pool.push({ id: 'sharpen', title: 'BLADE RUNE', desc: '+4 ATK POWER', icon: 'sword' });
+
+    const offPool: OffhandKind[] = (['dagger', 'torchblade', 'tower', 'grimoire'] as OffhandKind[]).filter(
+      (o) => o !== this.player.offhand
+    );
+    if (offPool.length > 0) {
+      const o = offPool[Math.floor(Math.random() * offPool.length)];
+      pool.push({
+        id: `offhand:${o}`,
+        title: OFFHAND_META[o].name.toUpperCase(),
+        desc: OFFHAND_META[o].short === 'DW:D' ? 'DUAL-WIELD +45%' : OFFHAND_META[o].short === 'DW:F' ? 'DUAL-WIELD BURN' : 'OFFHAND GEAR',
+        icon: 'offhand',
+      });
+    }
+
+    const armorPool: ArmorKind[] = (['ironplate', 'shadowcloak', 'dragonscale'] as ArmorKind[]).filter(
+      (a) => a !== this.player.armor
+    );
+    if (armorPool.length > 0) {
+      const a = armorPool[Math.floor(Math.random() * armorPool.length)];
+      pool.push({
+        id: `armor:${a}`,
+        title: ARMOR_META[a].name.toUpperCase(),
+        desc: a === 'ironplate' ? '-1 DAMAGE' : a === 'shadowcloak' ? '+CRIT NO PSN' : '-1 DMG +2 HP',
+        icon: 'armor',
+      });
+    }
+
+    pool.push({ id: 'heart', title: 'VITAL HEART', desc: '+2 MAX HP & HEAL', icon: 'heart' });
+
+    const lockedSpell = (['firebolt', 'frost', 'mend', 'thunder'] as SpellId[]).find(
+      (s) => !this.player.spellsUnlocked.includes(s)
+    );
+    if (lockedSpell) {
+      pool.push({ id: `spell:${lockedSpell}`, title: `TOME ${SPELLS[lockedSpell].short}`, desc: SPELLS[lockedSpell].desc, icon: 'spell' });
+    } else {
+      pool.push({ id: 'mana', title: 'ARCANE CORE', desc: '+25 MP & REGEN', icon: 'wand' });
+    }
+
+    const lockedRelic = RELIC_ORDER.find((r) => !this.player.passiveRelics.includes(r));
+    if (lockedRelic) {
+      pool.push({ id: `relic:${lockedRelic}`, title: RELICS[lockedRelic].short, desc: 'PASSIVE RELIC', icon: 'shield' });
+    }
+
+    this.choices = pool.sort(() => Math.random() - 0.5).slice(0, 2);
+    this.choiceIndex = 0;
+    this.overlayCooldown = 0.28;
+    this.mode = 'CHOICE';
+    this.emitHud();
+  }
+
+  private applyChoice(choice: UpgradeChoice): void {
+    const p = this.player;
+    audio.sfxPickup();
+    if (choice.id === 'cleaver') { p.weapon = 'cleaver'; p.atk += 5; }
+    else if (choice.id === 'sunblade') { p.weapon = 'sunblade'; p.atk += 7; }
+    else if (choice.id === 'voidblade') { p.weapon = 'voidblade'; p.atk += 9; p.critChance += 0.1; }
+    else if (choice.id === 'frostaxe') { p.weapon = 'frostaxe'; p.atk += 11; }
+    else if (choice.id === 'bloodfang') { p.weapon = 'bloodfang'; p.atk += 10; p.critChance += 0.08; }
+    else if (choice.id === 'sharpen') { p.atk += 4; }
+    else if (choice.id === 'heart') { p.maxHp += 2; p.hp = p.maxHp; }
+    else if (choice.id === 'mana') { p.maxMp += 25; p.mp = p.maxMp; p.mpRegen += 3; }
+    else if (choice.id.startsWith('offhand:')) {
+      this.equipOffhand(choice.id.slice(8) as OffhandKind);
+    } else if (choice.id.startsWith('armor:')) {
+      this.equipArmor(choice.id.slice(6) as ArmorKind);
+    } else if (choice.id.startsWith('relic:')) {
+      const r = choice.id.slice(6) as RelicId;
+      if (!p.passiveRelics.includes(r)) p.passiveRelics.push(r);
+      if (r === 'lantern') revealAround(this.floor, p.gx, p.gy, 4);
+    } else if (choice.id.startsWith('spell:')) {
+      const sp = choice.id.slice(6) as SpellId;
+      if (!p.spellsUnlocked.includes(sp)) p.spellsUnlocked.push(sp);
+      p.spell = sp;
+    }
+    this.addScore(150);
+    this.mode = 'PLAYING';
+    this.addFloat(choice.title, SCREEN_W / 2, 34, 3);
+    this.emitHud();
+  }
+
+  private descendFloor(): void {
+    const nextLevel = this.floor.level + 1;
+    if (!this.runEndless && nextLevel > STORY_FLOORS) {
+      this.finishVictory();
+      return;
+    }
+    audio.sfxStairs();
+    const nextFloor = generateFloor(
+      nextLevel,
+      this.activeSeed,
+      this.runEndless || nextLevel > STORY_FLOORS,
+      this.player.difficulty,
+      this.player.mutator
+    );
+    this.startTransition(nextFloor.name, () => {
+      this.floor = nextFloor;
+      this.shopItems = [];
+      this.choices = [];
+      this.encounter = null;
+      this.encounterIndex = 0;
+      this.player.floorCurseSpeed = 1;
+      this.player.gx = nextFloor.spawnX;
+      this.player.gy = nextFloor.spawnY;
+      this.player.dir = nextFloor.spawnDir;
+      this.player.x = nextFloor.spawnX + 0.5;
+      this.player.y = nextFloor.spawnY + 0.5;
+      this.player.fromX = this.player.x;
+      this.player.fromY = this.player.y;
+      this.player.angle = DIR_ANGLE[nextFloor.spawnDir];
+      this.player.fromAngle = this.player.angle;
+      this.player.moveT = 1;
+      this.player.blockActive = false;
+      this.player.invulnTimer = 0.35;
+      this.blockHeld = false;
+      this.addScore(200);
+      this.player.hp = Math.min(this.player.maxHp, this.player.hp + 1);
+      this.player.mp = this.player.maxMp;
+      this.player.poisonTimer = 0;
+      this.projectiles = [];
+      this.particles = [];
+      this.floatingTexts = [];
+      this.hitStop = 0;
+      this.shakeTimer = 0;
+      this.shakeMag = 0;
+      this.screenFlash = 0;
+      this.lightningFlash = 0;
+      this.mode = 'PLAYING';
+      if (nextLevel >= 3) this.advanceQuest('reach_b3', 1);
+      if (nextLevel >= STORY_FLOORS + 1) this.unlockAchievement('endless_delver');
+      audio.setMusicMood(nextLevel, nextFloor.enemies.some((e) => e.isBoss), nextFloor.biome);
+      this.updateSave();
+      this.emitHud();
+    });
+  }
+
+  private updateSave(won = false): void {
+    let changed = false;
+    if (this.floor.level > this.save.bestFloor) { this.save.bestFloor = this.floor.level; changed = true; }
+    if (this.player.score > this.save.bestScore) { this.save.bestScore = this.player.score; changed = true; }
+    if (won) {
+      this.save.wins += 1;
+      this.save.unlockedEndless = true;
+      const t = Math.round(this.elapsedSec);
+      if (this.save.bestTimeSec === null || t < this.save.bestTimeSec) this.save.bestTimeSec = t;
+      changed = true;
+    }
+    if (changed) writeSave(this.save);
+  }
+
+  private finishVictory(): void {
+    this.mode = 'VICTORY';
+    this.overlayCooldown = 0.35;
+    this.blockHeld = false;
+    this.player.blockActive = false;
+    this.projectiles = [];
+    this.victoryChoice = 0;
+    this.addScore(1000 + this.player.hp * 100);
+    this.save.campShards += 25;
+    this.unlockAchievement('void_slayer');
+    this.updateSave(true);
+    audio.stopMusic();
+    audio.sfxVictory();
+    this.emitHud();
+  }
+
+  private finishGameOver(): void {
+    this.mode = 'GAME_OVER';
+    this.overlayCooldown = 0.35;
+    this.blockHeld = false;
+    this.player.blockActive = false;
+    this.projectiles = [];
+    this.updateSave(false);
+    audio.stopMusic();
+    audio.sfxGameOver();
+    this.emitHud();
+  }
+
+  private update(dt: number): void {
+    if (this.overlayCooldown > 0) this.overlayCooldown = Math.max(0, this.overlayCooldown - dt);
+    if (this.mode !== 'PAUSED') this.time += dt;
+
+    if (this.mode === 'BOOT') {
+      this.bootTime += dt;
+      if (this.bootTime >= 0.85 && !this.bootChimePlayed) {
+        this.bootChimePlayed = true;
+        audio.sfxBoot();
+      }
+      if (this.bootTime >= 1.85) {
+        this.mode = 'TITLE';
+        this.emitHud();
+      }
+      return;
+    }
+
+    if (this.toastTimer > 0) {
+      this.toastTimer -= dt;
+      if (this.toastTimer <= 0) this.toastText = null;
+    } else if (this.toastQueue.length > 0) {
+      this.toastText = this.toastQueue.shift() ?? null;
+      this.toastTimer = 2.7;
+    }
+
+    if (this.transitionDir === 1) {
+      this.transitionAlpha += dt * 3.0;
+      if (this.transitionAlpha >= 1) {
+        this.transitionAlpha = 1;
+        this.transitionMidCb?.();
+        this.transitionMidCb = null;
+        this.transitionDir = -1;
+      }
+    } else if (this.transitionDir === -1) {
+      this.transitionAlpha -= dt * 2.4;
+      if (this.transitionAlpha <= 0) {
+        this.transitionAlpha = 0;
+        this.transitionDir = 0;
+      }
+    }
+
+    if (this.screenFlash > 0) this.screenFlash = Math.max(0, this.screenFlash - dt * 3.5);
+    if (this.lightningFlash > 0) this.lightningFlash = Math.max(0, this.lightningFlash - dt * 3.5);
+    if (this.shakeTimer > 0) {
+      this.shakeTimer = Math.max(0, this.shakeTimer - dt);
+      if (this.shakeTimer === 0) this.shakeMag = 0;
+    }
+
+    if (this.hitStop > 0) {
+      this.hitStop = Math.max(0, this.hitStop - dt);
+      return;
+    }
+
+    if (this.mode !== 'PLAYING') return;
+    this.elapsedSec += dt;
+
+    // Animate sliding doors!
+    for (const key of Object.keys(this.floor.doorOpening)) {
+      if (!this.floor.doorOpening[key]) continue;
+      const cur = (this.floor.doorAnim[key] ?? 0) + dt * 2.9;
+      this.floor.doorAnim[key] = cur;
+      if (cur >= 1) {
+        const [sx, sy] = key.split(',').map(Number);
+        if (this.floor.tiles[sy]?.[sx] !== undefined) {
+          this.floor.tiles[sy][sx] = TileType.Empty;
+          revealAround(this.floor, sx, sy, 2);
+        }
+        delete this.floor.doorOpening[key];
+      }
+    }
+
+    const p = this.player;
+    if (p.moveT < 1) {
+      p.moveT = Math.min(1, p.moveT + dt / p.moveDur);
+      const ease = 1 - Math.pow(1 - p.moveT, 3);
+      p.x = p.fromX + (p.gx + 0.5 - p.fromX) * ease;
+      p.y = p.fromY + (p.gy + 0.5 - p.fromY) * ease;
+      p.angle = lerpAngle(p.fromAngle, DIR_ANGLE[p.dir], ease);
+    } else {
+      p.x = p.gx + 0.5;
+      p.y = p.gy + 0.5;
+      p.angle = DIR_ANGLE[p.dir];
+    }
+
+    p.bumpX *= Math.pow(0.001, dt);
+    p.bumpY *= Math.pow(0.001, dt);
+    p.recoil = Math.max(0, p.recoil - dt * 4.5);
+
+    if (p.attackTimer > 0) p.attackTimer = Math.max(0, p.attackTimer - dt);
+    if (p.spellCooldown > 0) p.spellCooldown = Math.max(0, p.spellCooldown - dt);
+    if (p.castFlash > 0) p.castFlash = Math.max(0, p.castFlash - dt * 2.8);
+    if (p.blockTimer > 0) p.blockTimer = Math.max(0, p.blockTimer - dt);
+    if (this.blockHeld) p.blockActive = true;
+    if (p.hurtFlash > 0) p.hurtFlash = Math.max(0, p.hurtFlash - dt);
+    if (p.healFlash > 0) p.healFlash = Math.max(0, p.healFlash - dt);
+    if (p.invulnTimer > 0) p.invulnTimer = Math.max(0, p.invulnTimer - dt);
+    if (p.moodTimer > 0) {
+      p.moodTimer -= dt;
+      if (p.moodTimer <= 0) p.mood = 'calm';
+    }
+
+    // Player poison status tick
+    if (p.poisonTimer > 0) {
+      p.poisonTimer -= dt;
+      p.poisonTick -= dt;
+      if (p.poisonTick <= 0 && p.hp > 1) {
+        p.poisonTick = 2.6;
+        this.damagePlayer(1, 'PSN!');
+        if (this.mode !== 'PLAYING') return;
+      }
+    }
+
+    // Standing on an armed floor spike trap hurts periodically!
+    if (this.floor.tiles[p.gy]?.[p.gx] === TileType.Trap && p.invulnTimer <= 0) {
+      const trapCycle = ((this.floor.trapTimers[`${p.gx},${p.gy}`] ?? 0) + this.time) % 2.4;
+      if (trapCycle > 1.45) {
+        this.damagePlayer(1, 'SPIKE!');
+        p.invulnTimer = 0.95;
+        if (this.mode !== 'PLAYING') return;
+      }
+    }
+
+    if (!p.blockActive) p.stamina = Math.min(p.maxStamina, p.stamina + p.staminaRegen * dt);
+    p.mp = Math.min(p.maxMp, p.mp + this.getEffectiveMpRegen() * dt);
+
+    // Subtle ambient lightning flicker on Storm Spire!
+    if (this.floor.biome === 'storm' && Math.random() < dt * 0.22) {
+      this.lightningFlash = Math.max(this.lightningFlash, 0.14);
+    }
+
+    let bossActive = false;
+    for (const e of this.floor.enemies) {
+      if (e.state === 'dead') continue;
+      if (e.hitFlash > 0) e.hitFlash = Math.max(0, e.hitFlash - dt);
+
+      // Smooth enemy interpolation even while stunned/frozen/winding up
+      e.x += (e.gx + 0.5 - e.x) * Math.min(1, dt * 8);
+      e.y += (e.gy + 0.5 - e.y) * Math.min(1, dt * 8);
+
+      // Enemy burn status damage over time!
+      if ((e.burnTimer ?? 0) > 0) {
+        e.burnTimer = (e.burnTimer ?? 0) - dt;
+        e.burnTick = (e.burnTick ?? 0.9) - dt;
+        if (e.burnTick <= 0) {
+          e.burnTick = 0.95;
+          this.damageEnemy(e, 3, false, true);
+          if (this.mode !== 'PLAYING') return;
+          if (e.hp <= 0) continue;
+        }
+      }
+      if ((e.shockTimer ?? 0) > 0) {
+        e.shockTimer = Math.max(0, (e.shockTimer ?? 0) - dt);
+      }
+
+      const distGrid = Math.abs(e.gx - p.gx) + Math.abs(e.gy - p.gy);
+      const euclid = Math.hypot(e.x - p.x, e.y - p.y);
+      if (e.isBoss && euclid < 7) bossActive = true;
+
+      if (e.state === 'stagger' || e.state === 'frozen') {
+        e.timer -= dt;
+        if (e.timer <= 0) {
+          e.state = 'idle';
+          e.telegraphKind = undefined;
+          e.actionCooldown = 0.6;
+        }
+        continue;
+      }
+
+      if (e.state === 'windup') {
+        e.timer -= dt;
+        if (e.timer <= 0) {
+          const tKind = e.telegraphKind;
+          e.telegraphKind = undefined;
+          if (tKind === 'nova' && e.isBoss) {
+            // Radial 8-orb boss nova!
+            for (let k = 0; k < 8; k++) {
+              const ang = (k / 8) * Math.PI * 2;
+              this.projectiles.push({
+                id: this.nextProjId++,
+                x: e.x, y: e.y,
+                vx: Math.cos(ang) * 3.0, vy: Math.sin(ang) * 3.0,
+                fromPlayer: false, dmg: e.atk, life: 2.4, kind: e.kind === 'sentinel' ? 'frost' : 'orb',
+              });
+            }
+            audio.sfxSpellThunder();
+            this.shake(2.6, 0.22);
+          } else if (tKind === 'charge' && distGrid > 1) {
+            const dx = Math.sign(p.gx - e.gx);
+            const dy = Math.sign(p.gy - e.gy);
+            const candidates: [number, number][] = [];
+            if (dx !== 0) candidates.push([e.gx + dx, e.gy]);
+            if (dy !== 0) candidates.push([e.gx, e.gy + dy]);
+            for (const [tx, ty] of candidates) {
+              if (!isTileBlockingMove(this.floor, tx, ty) && !this.findEnemyAt(tx, ty) && !this.hasSolidPropAt(tx, ty) && (tx !== p.gx || ty !== p.gy)) {
+                e.gx = tx;
+                e.gy = ty;
+                break;
+              }
+            }
+            if (Math.abs(e.gx - p.gx) + Math.abs(e.gy - p.gy) <= 1) {
+              this.damagePlayer(e.atk, `-${e.atk}`, e);
+              if (this.mode !== 'PLAYING') return;
+            }
+          } else if (e.range > 1 && distGrid > 1) {
+            if (this.hasLineOfSight(e.x, e.y, p.x, p.y)) {
+              const dx = p.x - e.x;
+              const dy = p.y - e.y;
+              const len = Math.max(0.01, Math.hypot(dx, dy));
+              const baseAng = Math.atan2(dy / len, dx / len);
+              const shots =
+                e.kind === 'archon' && e.phase === 2
+                  ? [-0.28, 0, 0.28]
+                  : e.kind === 'cultist' ||
+                      e.kind === 'automaton' ||
+                      (e.kind === 'king' && e.phase === 2) ||
+                      e.kind === 'archon'
+                    ? [-0.18, 0.18]
+                    : [0];
+              for (const off of shots) {
+                const ang = baseAng + off;
+                const spd = e.kind === 'wraith' || e.kind === 'sentinel' ? 3.5 : e.kind === 'archon' ? 3.8 : 3.1;
+                this.projectiles.push({
+                  id: this.nextProjId++,
+                  x: e.x, y: e.y,
+                  vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd,
+                  fromPlayer: false, dmg: e.atk, life: 2.6, kind: e.kind === 'sentinel' ? 'frost' : 'orb',
+                });
+              }
+              audio.sfxFireball();
+            }
+          } else if (distGrid <= 1) {
+            const slamDmg = tKind === 'slam' ? e.atk + 1 : e.atk;
+            this.damagePlayer(slamDmg, tKind === 'slam' ? `SLAM -${slamDmg}` : `-${slamDmg}`, e);
+            if (this.mode !== 'PLAYING') return;
+          }
+          e.state = 'idle';
+          e.actionCooldown = e.speed / Math.max(0.7, p.floorCurseSpeed);
+        }
+        continue;
+      }
+
+      e.actionCooldown -= dt * Math.max(0.7, p.floorCurseSpeed);
+      if (e.actionCooldown > 0) continue;
+      if (euclid > 5.8 && !e.isBoss) continue;
+
+      if (distGrid === 1) {
+        e.state = 'windup';
+        if (e.isBoss) {
+          e.telegraphKind = 'slam';
+          e.timer = 0.78;
+          audio.sfxTelegraph();
+        } else {
+          e.timer = e.kind === 'golem' || e.kind === 'automaton' ? 0.78 : e.kind === 'spider' ? 0.44 : 0.56;
+        }
+        continue;
+      }
+
+      if (e.isBoss && distGrid >= 2 && distGrid <= 4 && Math.random() < 0.28) {
+        if ((e.kind === 'king' || e.kind === 'archon') && e.phase === 2) {
+          e.state = 'windup';
+          e.telegraphKind = 'nova';
+          e.timer = 0.85;
+          audio.sfxTelegraph();
+          continue;
+        }
+        if ((e.kind === 'warden' || e.kind === 'sentinel') && this.hasLineOfSight(e.x, e.y, p.x, p.y)) {
+          e.state = 'windup';
+          e.telegraphKind = 'charge';
+          e.timer = 0.72;
+          audio.sfxTelegraph();
+          continue;
+        }
+      }
+
+      if (e.range > 1 && distGrid <= e.range && Math.random() < 0.62 && this.hasLineOfSight(e.x, e.y, p.x, p.y)) {
+        e.state = 'windup';
+        if (e.isBoss) {
+          e.telegraphKind = 'volley';
+          e.timer = 0.74;
+          audio.sfxTelegraph();
+        } else {
+          e.timer = 0.65;
+        }
+        continue;
+      }
+
+      const stepOptions: [number, number][] = [];
+      if (p.gx > e.gx) stepOptions.push([1, 0]);
+      else if (p.gx < e.gx) stepOptions.push([-1, 0]);
+      if (p.gy > e.gy) stepOptions.push([0, 1]);
+      else if (p.gy < e.gy) stepOptions.push([0, -1]);
+      // Sidestep fallback so bosses/melee foes navigate cleanly around pillars
+      if (stepOptions.length === 1) {
+        const [ox, oy] = stepOptions[0];
+        stepOptions.push([oy, ox], [-oy, -ox]);
+      }
+
+      for (const [dx, dy] of stepOptions) {
+        const nx = e.gx + dx;
+        const ny = e.gy + dy;
+        if (nx === p.gx && ny === p.gy) break;
+        if (!isTileBlockingMove(this.floor, nx, ny) && !this.findEnemyAt(nx, ny) && !this.hasSolidPropAt(nx, ny)) {
+          e.gx = nx;
+          e.gy = ny;
+          break;
+        }
+      }
+      e.actionCooldown = e.speed * 0.85;
+    }
+
+    const hasLivingFloorBoss = this.floor.enemies.some((e) => e.isBoss && e.state !== 'dead');
+    audio.setMusicMood(
+      this.floor.level,
+      bossActive || (hasLivingFloorBoss && (this.floor.level === 5 || this.floor.level === 10)),
+      this.floor.biome
+    );
+
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const pr = this.projectiles[i];
+      pr.life -= dt;
+      pr.x += pr.vx * dt;
+      pr.y += pr.vy * dt;
+      if (pr.life <= 0 || isTileBlockingMove(this.floor, Math.floor(pr.x), Math.floor(pr.y))) {
+        this.projectiles.splice(i, 1);
+        continue;
+      }
+      if (pr.fromPlayer) {
+        const urn = this.floor.props.find(
+          (u) => u.kind === 'urn' && Math.hypot(u.x - pr.x, u.y - pr.y) < 0.5
+        );
+        if (urn) {
+          const ui = this.floor.props.indexOf(urn);
+          if (ui >= 0) this.floor.props.splice(ui, 1);
+          audio.sfxUrn();
+          this.advanceQuest('smash_urns', 1);
+          this.addScore(40);
+          this.player.gold += 14;
+          if (this.player.gold >= 200) this.unlockAchievement('rich_raider');
+          this.addFloat('+14G', SCREEN_W / 2, 46, 3);
+          this.spawnParticles(SCREEN_W / 2, 52, 10, 2);
+          this.projectiles.splice(i, 1);
+          continue;
+        }
+        const hit = this.floor.enemies.find((e) => e.state !== 'dead' && Math.hypot(e.x - pr.x, e.y - pr.y) < 0.55);
+        if (hit) {
+          if (pr.kind === 'fire' && hit.state === 'frozen') {
+            this.triggerElementalCombo(hit, 'steam');
+          } else if (pr.kind === 'fire' && (hit.shockTimer ?? 0) > 0) {
+            this.triggerElementalCombo(hit, 'overload');
+          } else {
+            if (pr.kind === 'fire') {
+              hit.burnTimer = 3.2;
+              hit.burnTick = 0.9;
+            }
+            this.damageEnemy(hit, pr.dmg, true);
+          }
+          this.projectiles.splice(i, 1);
+          if (this.mode !== 'PLAYING') return;
+        }
+      } else if (Math.hypot(p.x - pr.x, p.y - pr.y) < 0.45) {
+        this.damagePlayer(pr.dmg, 'ZAP!');
+        this.projectiles.splice(i, 1);
+        if (this.mode !== 'PLAYING') return;
+      }
+    }
+
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const pt = this.particles[i];
+      pt.life -= dt;
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.vy += 120 * dt;
+      if (pt.life <= 0) this.particles.splice(i, 1);
+    }
+
+    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
+      const ft = this.floatingTexts[i];
+      ft.life -= dt;
+      ft.y += ft.vy * dt;
+      ft.vy *= 0.94;
+      if (ft.life <= 0) this.floatingTexts.splice(i, 1);
+    }
+
+    this.hudThrottle -= dt;
+    if (this.hudThrottle <= 0) {
+      this.hudThrottle = 0.2;
+      this.emitHud();
+    }
+  }
+
+  private emitHud(): void {
+    this.onHudChange?.({
+      mode: this.mode,
+      floor: this.floor.level,
+      floorName: this.floor.name,
+      biome: this.floor.biome,
+      seed: this.floor.seed,
+      isEndless: this.floor.isEndless,
+      heroClass: this.player.heroClass,
+      difficulty:
+        this.mode === 'PLAYING' ||
+        this.mode === 'PAUSED' ||
+        this.mode === 'MAP' ||
+        this.mode === 'CHOICE' ||
+        this.mode === 'SHOP' ||
+        this.mode === 'ENCOUNTER'
+          ? this.player.difficulty
+          : this.selectDifficulty,
+      mutator:
+        this.mode === 'PLAYING' ||
+        this.mode === 'PAUSED' ||
+        this.mode === 'MAP' ||
+        this.mode === 'CHOICE' ||
+        this.mode === 'SHOP' ||
+        this.mode === 'ENCOUNTER'
+          ? this.player.mutator
+          : this.selectMutator,
+      hp: this.player.hp,
+      maxHp: this.player.maxHp,
+      mp: Math.floor(this.player.mp),
+      maxMp: this.player.maxMp,
+      spell: this.player.spell,
+      spellsUnlocked: [...this.player.spellsUnlocked],
+      spellCooldown: this.player.spellCooldown,
+      passiveRelics: [...this.player.passiveRelics],
+      poisoned: this.player.poisonTimer > 0,
+      gold: this.player.gold,
+      score: this.player.score,
+      keys: this.player.keys,
+      potions: this.player.potions,
+      weapon: this.player.weapon,
+      offhand: this.player.offhand,
+      armor: this.player.armor,
+      atk: this.player.atk,
+      def: this.getArmorDef(),
+      critChance: this.player.critChance,
+      kills: this.player.kills,
+      parries: this.player.parries,
+      secrets: this.player.secrets,
+      combosHit: this.player.combosHit,
+      elapsedSec: this.elapsedSec,
+      bestScore: this.save.bestScore,
+      bestFloor: this.save.bestFloor,
+      wins: this.save.wins,
+      unlockedEndless: this.save.unlockedEndless,
+      achievements: [...this.save.achievements],
+      bestiary: { ...this.save.bestiary },
+      loreFound: [...this.save.loreFound],
+      totalCombos: this.save.totalCombos,
+      campShards: this.save.campShards,
+      campUpgrades: { ...this.save.campUpgrades },
+      quests: this.save.quests.map((q) => ({ ...q })),
+      saveSlots: this.runSlots.map((s) => ({ ...s.meta })),
+    });
+  }
+
+  private render(): void {
+    const shakeX = this.shakeTimer > 0 ? (Math.random() * 2 - 1) * this.shakeMag : 0;
+    const shakeY = this.shakeTimer > 0 ? (Math.random() * 2 - 1) * this.shakeMag : 0;
+    const bossActive =
+      this.floor.enemies.find(
+        (e) => e.isBoss && e.state !== 'dead' && Math.hypot(e.x - this.player.x, e.y - this.player.y) < 6.5
+      ) ?? null;
+
+    const titleCamX = this.floor.spawnX + 0.5;
+    const titleCamY = this.floor.spawnY + 0.5;
+    const titleCamAngle = -Math.PI / 2 + Math.sin(this.time * 0.45) * 0.42;
+
+    this.renderer.render(this.ctx, {
+      mode: this.mode,
+      bootTime: this.bootTime,
+      floor: this.floor,
+      player: this.player,
+      projectiles: this.projectiles,
+      particles: this.particles,
+      floatingTexts: this.floatingTexts,
+      time: this.time,
+      shakeX,
+      shakeY,
+      paletteId: this.paletteId,
+      prompt: this.mode === 'PLAYING' ? this.getContextPrompt() : null,
+      bossActive,
+      choices: this.choices,
+      choiceIndex: this.choiceIndex,
+      shopItems: this.shopItems,
+      shopIndex: this.shopIndex,
+      encounter: this.encounter,
+      encounterIndex: this.encounterIndex,
+      classCursor: this.classCursor,
+      selectEndless: this.selectEndless,
+      selectDifficulty: this.selectDifficulty,
+      selectMutator: this.selectMutator,
+      victoryChoice: this.victoryChoice,
+      toastText: this.toastText,
+      toastTimer: this.toastTimer,
+      lightningFlash: this.lightningFlash,
+      transitionAlpha: this.transitionAlpha,
+      transitionLabel: this.transitionLabel,
+      save: this.save,
+      elapsedSec: this.elapsedSec,
+      titleCamX,
+      titleCamY,
+      titleCamAngle,
+      screenFlash: this.screenFlash,
+      screenFlashShade: this.screenFlashShade,
+      ghosting: this.ghosting,
+      showMinimap: this.showMinimap,
+    });
+  }
+}

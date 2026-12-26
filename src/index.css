@@ -1,0 +1,164 @@
+@import "tailwindcss";
+
+@layer base {
+  html, body, #root {
+    height: 100%;
+    font-family: 'DM Sans', system-ui, sans-serif;
+  }
+}
+
+.font-pixel {
+  font-family: 'Press Start 2P', monospace;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.pixelated {
+  image-rendering: -moz-crisp-edges;
+  image-rendering: -webkit-crisp-edges;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* Subtle matte handheld plastic grain */
+.gb-shell {
+  background:
+    radial-gradient(ellipse at 25% 8%, rgba(255, 255, 255, 0.42), transparent 55%),
+    linear-gradient(155deg, #dcd9d0 0%, #c8c4b9 55%, #b8b3a7 100%);
+  box-shadow:
+    inset 0 2px 1px rgba(255, 255, 255, 0.72),
+    inset 0 -6px 12px rgba(55, 52, 46, 0.28),
+    inset -3px 0 8px rgba(55, 52, 46, 0.14),
+    0 28px 65px -15px rgba(0, 0, 0, 0.72),
+    0 8px 20px -6px rgba(0, 0, 0, 0.5);
+}
+
+.gb-bezel {
+  background: linear-gradient(180deg, #565863 0%, #484a54 40%, #3d3f48 100%);
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.55),
+    0 1px 0 rgba(255, 255, 255, 0.5);
+}
+
+/* Unlockable handheld shell skins */
+.gb-shell[data-skin="berry"] {
+  background:
+    radial-gradient(ellipse at 25% 8%, rgba(255, 210, 226, 0.28), transparent 55%),
+    linear-gradient(155deg, #c94673 0%, #a52d58 55%, #841e43 100%);
+}
+.gb-shell[data-skin="grape"] {
+  background:
+    radial-gradient(ellipse at 25% 8%, rgba(220, 200, 255, 0.28), transparent 55%),
+    linear-gradient(155deg, #7759b5 0%, #593c91 55%, #412970 100%);
+}
+.gb-shell[data-skin="teal"] {
+  background:
+    radial-gradient(ellipse at 25% 8%, rgba(196, 244, 244, 0.28), transparent 55%),
+    linear-gradient(155deg, #439b9b 0%, #2b7979 55%, #1d5959 100%);
+}
+.gb-shell[data-skin="obsidian"] {
+  background:
+    radial-gradient(ellipse at 25% 8%, rgba(255, 255, 255, 0.14), transparent 55%),
+    linear-gradient(155deg, #3c404b 0%, #272a32 55%, #191b21 100%);
+}
+.gb-shell[data-skin="berry"] .gb-bezel,
+.gb-shell[data-skin="grape"] .gb-bezel,
+.gb-shell[data-skin="teal"] .gb-bezel,
+.gb-shell[data-skin="obsidian"] .gb-bezel {
+  background: linear-gradient(180deg, #272932 0%, #1c1e26 50%, #14151b 100%);
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.7),
+    0 1px 0 rgba(255, 255, 255, 0.16);
+}
+.gb-shell[data-skin="berry"] .gb-shell-label,
+.gb-shell[data-skin="grape"] .gb-shell-label,
+.gb-shell[data-skin="teal"] .gb-shell-label,
+.gb-shell[data-skin="obsidian"] .gb-shell-label {
+  color: rgba(242, 241, 236, 0.85);
+}
+.gb-shell[data-skin="berry"] .gb-action-btn,
+.gb-shell[data-skin="grape"] .gb-action-btn,
+.gb-shell[data-skin="teal"] .gb-action-btn,
+.gb-shell[data-skin="obsidian"] .gb-action-btn {
+  background: radial-gradient(circle at 32% 28%, #474a57 0%, #2e303a 58%, #1d1e25 100%);
+  box-shadow:
+    0 4px 0 #121318,
+    0 7px 12px rgba(0, 0, 0, 0.48),
+    inset 0 2px 2px rgba(255, 255, 255, 0.22);
+}
+
+.gb-lcd-well {
+  box-shadow:
+    inset 0 3px 10px rgba(0, 0, 0, 0.75),
+    inset 0 0 0 2px rgba(0, 0, 0, 0.35);
+}
+
+.gb-dpad-btn {
+  background: linear-gradient(145deg, #32343a, #212227);
+  box-shadow:
+    0 4px 0 #141518,
+    0 6px 10px rgba(0, 0, 0, 0.4),
+    inset 0 1px 1px rgba(255, 255, 255, 0.16);
+  transition: transform 60ms ease, box-shadow 60ms ease;
+}
+.gb-dpad-btn:active,
+.gb-dpad-btn[data-pressed="true"] {
+  transform: translateY(2px);
+  box-shadow:
+    0 1px 0 #141518,
+    0 2px 4px rgba(0, 0, 0, 0.4),
+    inset 0 1px 2px rgba(0, 0, 0, 0.5);
+}
+
+.gb-action-btn {
+  background: radial-gradient(circle at 32% 28%, #c03966 0%, #9b224b 58%, #741536 100%);
+  box-shadow:
+    0 4px 0 #520d25,
+    0 7px 12px rgba(0, 0, 0, 0.38),
+    inset 0 2px 2px rgba(255, 200, 218, 0.35);
+  transition: transform 60ms ease, box-shadow 60ms ease;
+}
+.gb-action-btn:active,
+.gb-action-btn[data-pressed="true"] {
+  transform: translateY(3px);
+  box-shadow:
+    0 1px 0 #520d25,
+    0 2px 4px rgba(0, 0, 0, 0.38),
+    inset 0 2px 4px rgba(0, 0, 0, 0.45);
+}
+
+.gb-pill-btn {
+  background: linear-gradient(180deg, #8b8d94 0%, #6d6f76 100%);
+  box-shadow:
+    0 2px 0 #484a50,
+    inset 0 1px 1px rgba(255, 255, 255, 0.35);
+  transition: transform 60ms ease, box-shadow 60ms ease;
+}
+.gb-pill-btn:active,
+.gb-pill-btn[data-pressed="true"] {
+  transform: translateY(1px);
+  box-shadow:
+    0 1px 0 #484a50,
+    inset 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+
+/* Authentic LCD dot-matrix grid overlay */
+.gb-dotmatrix {
+  background-image:
+    linear-gradient(to right, rgba(0, 0, 0, 0.14) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(0, 0, 0, 0.14) 1px, transparent 1px);
+  background-size: 4px 4px;
+}
+
+.gb-glass-sheen {
+  background: linear-gradient(
+    130deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(255, 255, 255, 0.015) 36%,
+    transparent 37%,
+    transparent 100%
+  );
+}

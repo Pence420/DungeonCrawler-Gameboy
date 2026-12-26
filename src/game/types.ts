@@ -1,0 +1,810 @@
+export const SCREEN_W = 160;
+export const SCREEN_H = 144;
+export const VIEW_H = 112;
+export const HUD_Y = VIEW_H;
+export const HUD_H = SCREEN_H - VIEW_H; // 32px
+
+export const TEX_SIZE = 32;
+
+export type PaletteId = 'dmg' | 'pocket' | 'light' | 'amber' | 'blood';
+
+export interface Palette {
+  id: PaletteId;
+  name: string;
+  short: string;
+  colors: [[number, number, number], [number, number, number], [number, number, number], [number, number, number]];
+  hex: [string, string, string, string];
+  led: string;
+}
+
+export const PALETTES: Record<PaletteId, Palette> = {
+  dmg: {
+    id: 'dmg',
+    name: 'DMG-01 Olive',
+    short: 'DMG',
+    colors: [
+      [15, 56, 15],
+      [48, 98, 48],
+      [139, 172, 15],
+      [155, 188, 15],
+    ],
+    hex: ['#0f380f', '#306230', '#8bac0f', '#9bbc0f'],
+    led: '#d92f2f',
+  },
+  pocket: {
+    id: 'pocket',
+    name: 'Pocket Silver',
+    short: 'PKT',
+    colors: [
+      [22, 24, 26],
+      [82, 86, 90],
+      [166, 170, 172],
+      [228, 231, 228],
+    ],
+    hex: ['#16181a', '#52565a', '#a6aaac', '#e4e7e4'],
+    led: '#e03e3e',
+  },
+  light: {
+    id: 'light',
+    name: 'Aqua Backlight',
+    short: 'LGT',
+    colors: [
+      [7, 36, 36],
+      [22, 89, 84],
+      [76, 179, 163],
+      [188, 242, 232],
+    ],
+    hex: ['#072424', '#165954', '#4cb3a3', '#bcf2e8'],
+    led: '#3ee8b5',
+  },
+  amber: {
+    id: 'amber',
+    name: 'Amber Phosphor',
+    short: 'AMB',
+    colors: [
+      [26, 14, 4],
+      [98, 52, 8],
+      [199, 122, 12],
+      [255, 212, 82],
+    ],
+    hex: ['#1a0e04', '#623408', '#c77a0c', '#ffd452'],
+    led: '#ff9d1c',
+  },
+  blood: {
+    id: 'blood',
+    name: 'Blood Moon',
+    short: 'BLD',
+    colors: [
+      [24, 8, 14],
+      [82, 22, 38],
+      [168, 56, 76],
+      [242, 192, 190],
+    ],
+    hex: ['#18080e', '#521626', '#a8384c', '#f2c0be'],
+    led: '#ff2b55',
+  },
+};
+
+export const PALETTE_ORDER: PaletteId[] = ['dmg', 'pocket', 'light', 'amber', 'blood'];
+
+export type ShellSkinId = 'dmg' | 'berry' | 'grape' | 'teal' | 'obsidian';
+
+export interface ShellSkinDef {
+  id: ShellSkinId;
+  short: string;
+  label: string;
+  swatch: string;
+  unlockHintEn: string;
+  unlockHintId: string;
+  unlockAchievement?: AchievementId;
+}
+
+export const SHELL_SKINS: Record<ShellSkinId, ShellSkinDef> = {
+  dmg: { id: 'dmg', short: 'DMG', label: 'Classic Olive', swatch: '#c8c4b9', unlockHintEn: 'Default', unlockHintId: 'Bawaan' },
+  berry: { id: 'berry', short: 'BRY', label: 'Berry Red', swatch: '#c43d6b', unlockHintEn: 'Default', unlockHintId: 'Bawaan' },
+  grape: { id: 'grape', short: 'GRP', label: 'Atomic Grape', swatch: '#6d4fa8', unlockHintEn: 'Land 1 combo', unlockHintId: 'Picu 1 combo', unlockAchievement: 'combo_master' },
+  teal: { id: 'teal', short: 'TEL', label: 'Pocket Teal', swatch: '#3e8e8e', unlockHintEn: 'Slay Iron Warden', unlockHintId: 'Kalahkan Warden', unlockAchievement: 'warden_bane' },
+  obsidian: { id: 'obsidian', short: 'OBS', label: 'Obsidian', swatch: '#2e3139', unlockHintEn: 'Beat B10 or B5', unlockHintId: 'Kalahkan B5/B10', unlockAchievement: 'crypt_king' },
+};
+
+export const SHELL_SKIN_ORDER: ShellSkinId[] = ['dmg', 'berry', 'grape', 'teal', 'obsidian'];
+
+export const enum TileType {
+  Empty = 0,
+  Brick = 1,
+  Moss = 2,
+  Skull = 3,
+  Secret = 4,
+  Pillar = 5,
+  LockedDoor = 6,
+  Door = 7,
+  Stairs = 8,
+  Trap = 9,
+  BossGate = 10,
+  Cistern = 11,
+  Ash = 12,
+  Gate = 13,
+  Frost = 14,
+  Fungal = 15,
+  Clock = 16,
+  Storm = 17,
+  Void = 18,
+}
+
+export type BiomeId =
+  | 'moss'
+  | 'bone'
+  | 'cistern'
+  | 'ash'
+  | 'ossuary'
+  | 'frost'
+  | 'fungal'
+  | 'clock'
+  | 'storm'
+  | 'void';
+
+export type DifficultyId = 'normal' | 'hardcore';
+
+export type MutatorId = 'none' | 'darkness' | 'glass' | 'turbo' | 'mimics';
+
+export interface MutatorDef {
+  id: MutatorId;
+  short: string;
+  labelEn: string;
+  labelId: string;
+  descEn: string;
+  descId: string;
+}
+
+export const MUTATORS: MutatorDef[] = [
+  { id: 'none', short: 'OFF', labelEn: 'None', labelId: 'Normal', descEn: 'Standard rules', descId: 'Aturan standar' },
+  { id: 'darkness', short: 'DRK', labelEn: 'Darkness', labelId: 'Gelap', descEn: 'Low torch light', descId: 'Obor redup' },
+  { id: 'glass', short: 'GLS', labelEn: 'Glass', labelId: 'Kaca', descEn: '+60% ATK, -2 HP', descId: '+60% ATK, -2 HP' },
+  { id: 'turbo', short: 'TRB', labelEn: 'Turbo', labelId: 'Cepat', descEn: 'Fast foes', descId: 'Musuh lincah' },
+  { id: 'mimics', short: 'MIM', labelEn: 'Mimics', labelId: 'Mimic', descEn: 'Sneaky chests', descId: 'Banyak peti palsu' },
+];
+
+export type MusicTrackId = 'auto' | 'crypt' | 'cistern' | 'ash' | 'boss' | 'silent';
+
+export const MUSIC_TRACKS: { id: MusicTrackId; label: string }[] = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'crypt', label: 'Crypt' },
+  { id: 'cistern', label: 'Cistern' },
+  { id: 'ash', label: 'Ash' },
+  { id: 'boss', label: 'Boss' },
+  { id: 'silent', label: 'Off' },
+];
+
+export type RelicId = 'fang' | 'lantern' | 'aegis_rune' | 'compass' | 'ember_ring';
+
+export interface RelicDef {
+  id: RelicId;
+  short: string;
+  name: string;
+  descEn: string;
+  descId: string;
+}
+
+export const RELICS: Record<RelicId, RelicDef> = {
+  fang: { id: 'fang', short: 'FANG', name: 'Vampire Fang', descEn: '+1 HP per 3 kills', descId: '+1 HP tiap 3 kill' },
+  lantern: { id: 'lantern', short: 'LNTN', name: 'Ghost Lantern', descEn: 'Brighter vision', descId: 'Cahaya lebih luas' },
+  aegis_rune: { id: 'aegis_rune', short: 'THRN', name: 'Thorn Rune', descEn: 'Parry deals 8 DMG', descId: 'Parry balas 8 DMG' },
+  compass: { id: 'compass', short: 'WAYF', name: 'Wayfinder', descEn: 'Marks stairs on compass', descId: 'Penanda tangga' },
+  ember_ring: { id: 'ember_ring', short: 'EMBR', name: 'Ember Ring', descEn: 'Slashes can burn foes', descId: 'Tebasan bisa membakar' },
+};
+
+export const RELIC_ORDER: RelicId[] = ['fang', 'lantern', 'aegis_rune', 'compass', 'ember_ring'];
+
+export type HeroClassId = 'knight' | 'pyro' | 'rogue';
+
+export type SpellId = 'firebolt' | 'frost' | 'mend' | 'thunder';
+
+export interface SpellDef {
+  id: SpellId;
+  name: string;
+  short: string;
+  mpCost: number;
+  cooldown: number;
+  desc: string;
+}
+
+export const SPELLS: Record<SpellId, SpellDef> = {
+  firebolt: { id: 'firebolt', name: 'FIREBOLT', short: 'FIRE', mpCost: 22, cooldown: 0.45, desc: 'SEARING ORB' },
+  frost: { id: 'frost', name: 'FROST NOVA', short: 'FRST', mpCost: 28, cooldown: 0.75, desc: 'FREEZE NEAR FOES' },
+  mend: { id: 'mend', name: 'MEND LIGHT', short: 'MEND', mpCost: 34, cooldown: 0.9, desc: 'HEAL +2 HP' },
+  thunder: { id: 'thunder', name: 'SMITE BOLT', short: 'BOLT', mpCost: 36, cooldown: 0.65, desc: 'HEAVY ARC DMG' },
+};
+
+export function getEffectiveSpellMpCost(spell: SpellId, offhand: OffhandKind): number {
+  const base = SPELLS[spell].mpCost;
+  return offhand === 'grimoire' ? Math.max(8, Math.round(base * 0.8)) : base;
+}
+
+export interface HeroClassDef {
+  id: HeroClassId;
+  name: string;
+  short: string;
+  hp: number;
+  mp: number;
+  mpRegen: number;
+  atk: number;
+  critChance: number;
+  parryBonus: number;
+  weapon: WeaponKind;
+  spell: SpellId;
+  perk: string;
+}
+
+export const HERO_CLASSES: Record<HeroClassId, HeroClassDef> = {
+  knight: {
+    id: 'knight', name: 'KNIGHT', short: 'KNT', hp: 8, mp: 48, mpRegen: 5.5, atk: 7,
+    critChance: 0.12, parryBonus: 0.1, weapon: 'shortsword', spell: 'mend', perk: '+HP +PARRY',
+  },
+  pyro: {
+    id: 'pyro', name: 'PYROMANCER', short: 'PYR', hp: 5, mp: 90, mpRegen: 10.5, atk: 6,
+    critChance: 0.15, parryBonus: 0, weapon: 'shortsword', spell: 'firebolt', perk: '+MP FIREBOLT',
+  },
+  rogue: {
+    id: 'rogue', name: 'ROGUE', short: 'ROG', hp: 6, mp: 64, mpRegen: 7.5, atk: 8,
+    critChance: 0.3, parryBonus: 0.04, weapon: 'shortsword', spell: 'frost', perk: '+CRIT FROST',
+  },
+};
+
+export const HERO_CLASS_ORDER: HeroClassId[] = ['knight', 'pyro', 'rogue'];
+
+export type GameMode =
+  | 'BOOT'
+  | 'TITLE'
+  | 'CLASS_SELECT'
+  | 'PLAYING'
+  | 'MAP'
+  | 'PAUSED'
+  | 'CHOICE'
+  | 'SHOP'
+  | 'ENCOUNTER'
+  | 'FLOOR_TRANSITION'
+  | 'VICTORY'
+  | 'GAME_OVER';
+
+export type Dir = 0 | 1 | 2 | 3;
+
+export const DIR_DX: [number, number, number, number] = [0, 1, 0, -1];
+export const DIR_DY: [number, number, number, number] = [-1, 0, 1, 0];
+export const DIR_ANGLE: [number, number, number, number] = [
+  -Math.PI / 2,
+  0,
+  Math.PI / 2,
+  Math.PI,
+];
+
+export type EnemyKind =
+  | 'slime'
+  | 'skeleton'
+  | 'bat'
+  | 'spider'
+  | 'wraith'
+  | 'cultist'
+  | 'golem'
+  | 'mimic'
+  | 'warden'
+  | 'king'
+  | 'sentinel'
+  | 'sporeling'
+  | 'automaton'
+  | 'archon';
+
+export interface Enemy {
+  id: number;
+  kind: EnemyKind;
+  name: string;
+  gx: number;
+  gy: number;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  atk: number;
+  speed: number;
+  state: 'idle' | 'windup' | 'attack' | 'stagger' | 'frozen' | 'hurt' | 'dead';
+  timer: number;
+  actionCooldown: number;
+  hitFlash: number;
+  burnTimer?: number;
+  burnTick?: number;
+  shockTimer?: number;
+  telegraphKind?: 'slam' | 'volley' | 'charge' | 'nova';
+  animPhase: number;
+  isBoss?: boolean;
+  xpGold: number;
+  range: number;
+  phase?: number;
+}
+
+export type PropKind =
+  | 'chest'
+  | 'chest_open'
+  | 'mimic_chest'
+  | 'shrine'
+  | 'shrine_used'
+  | 'altar'
+  | 'altar_used'
+  | 'merchant'
+  | 'npc_smith'
+  | 'npc_healer'
+  | 'npc_gambler'
+  | 'lore_tablet'
+  | 'key'
+  | 'potion'
+  | 'ether'
+  | 'gold'
+  | 'relic'
+  | 'urn'
+  | 'lever'
+  | 'lever_on'
+  | 'plate'
+  | 'plate_on'
+  | 'torch'
+  | 'bones'
+  | 'brazier'
+  | 'banner'
+  | 'crystal'
+  | 'chain';
+
+export interface Prop {
+  id: number;
+  kind: PropKind;
+  gx: number;
+  gy: number;
+  x: number;
+  y: number;
+  used?: boolean;
+  bobOffset?: number;
+  gateGroup?: number;
+  loreId?: string;
+}
+
+export interface Projectile {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  fromPlayer: boolean;
+  dmg: number;
+  life: number;
+  kind: 'orb' | 'fire' | 'frost' | 'bolt';
+}
+
+export interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  life: number;
+  maxLife: number;
+  color: 0 | 1 | 2 | 3;
+}
+
+export interface FloatingText {
+  text: string;
+  x: number;
+  y: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  color: 0 | 1 | 2 | 3;
+}
+
+export interface UpgradeChoice {
+  id: string;
+  title: string;
+  desc: string;
+  icon: 'sword' | 'shield' | 'heart' | 'wand' | 'spell' | 'armor' | 'offhand';
+}
+
+export interface ShopItem {
+  id: string;
+  title: string;
+  desc: string;
+  cost: number;
+  sold?: boolean;
+}
+
+export type EncounterKind = 'altar' | 'smith' | 'healer' | 'gambler' | 'lore';
+
+export interface EncounterOption {
+  id: string;
+  label: string;
+  sub: string;
+  cost?: number;
+  disabled?: boolean;
+}
+
+export interface EncounterState {
+  kind: EncounterKind;
+  title: string;
+  lines: string[];
+  options: EncounterOption[];
+  propId?: number;
+  loreId?: string;
+}
+
+export interface LoreEntry {
+  id: string;
+  title: string;
+  screenLines: string[];
+  textEn: string;
+  textId: string;
+}
+
+export const LORE_ENTRIES: LoreEntry[] = [
+  { id: 'moss_oath', title: 'Moss Oath', screenLines: ['THREE BELLS RANG', 'BEFORE THE STONE', 'SWALLOWED THE SUN.'], textEn: 'Three bells rang before the mossy stone swallowed the sun above.', textId: 'Tiga lonceng berbunyi sebelum batu berlumut menelan matahari di atas.' },
+  { id: 'bone_tally', title: 'Bone Tally', screenLines: ['EACH SKULL CARVED', 'KEEPS ONE NAME', 'FROM THE FALL.'], textEn: 'Each skull set into the Bone Cell remembers one fallen guard.', textId: 'Setiap tengkorak di Sel Tulang menyimpan nama satu penjaga yang gugur.' },
+  { id: 'cistern_tide', title: 'Cistern Tide', screenLines: ['FROZEN WATERS', 'HOLD NO REFLECTION', 'ONLY ECHOES.'], textEn: 'The flooded cistern answers lanterns with ripples from below.', textId: 'Air cistern yang tergenang memantulkan riak dari kedalaman tak terlihat.' },
+  { id: 'ash_furnace', title: 'Ash Furnace', screenLines: ['FIRE AND FROST', 'BIRTH THE STEAM', 'THAT BLINDS ALL.'], textEn: 'Scribes wrote that Fire and Frost collide in blinding steam.', textId: 'Para juru tulis mencatat Api dan Es melahirkan uap yang membutakan.' },
+  { id: 'ossuary_crown', title: 'Hollow Crown', screenLines: ['THE KING STAYS', 'STANDING LONG', 'AFTER HE DIES.'], textEn: 'The Ossuary King wears no breath, only iron vows and dust.', textId: 'Raja Ossuary tak lagi bernapas, hanya memegang sumpah besi dan debu.' },
+  { id: 'frost_seal', title: 'Glacier Seal', screenLines: ['LIGHTNING SHATTERS', 'WHAT FROST BINDS', 'INTO SILENCE.'], textEn: 'Thunder strikes shatter frozen armor twice as cleanly.', textId: 'Sambar petir memecahkan tubuh beku dengan kehancuran berlipat.' },
+  { id: 'fungal_hymn', title: 'Myco Hymn', screenLines: ['BREATHE SHALLOW', 'WHERE THE CAPS', 'GLOW AT MIDNIGHT.'], textEn: 'Myco shades grow wherever torches burn too low for too long.', textId: 'Jamur bayangan tumbuh saat obor dibiarkan redup terlalu lama.' },
+  { id: 'clock_gear', title: 'Brass Heart', screenLines: ['ONE EXTRA TOOTH', 'TURNS THE CRYPT', 'TOWARD THE VOID.'], textEn: 'The Brass Colossus winds the crypt gears downward every hour.', textId: 'Kolosus Kuningan memutar roda kripta makin dalam setiap jam.' },
+  { id: 'storm_arc', title: 'Sky Coil', screenLines: ['BURN THEN SMITE', 'TO SET THE HALL', 'ABLAZE IN ARCS.'], textEn: 'Flame and lightning trigger overload blasts across nearby foes.', textId: 'Api dan petir memicu ledakan overload yang menyambar musuh sekitar.' },
+  { id: 'void_pact', title: 'Rift Mirror', screenLines: ['NO ALTAR GIVES', 'FREE STRENGTH.', 'PAY WITH BLOOD.'], textEn: 'Every cursed altar trades vitality for sharp power or gold.', textId: 'Setiap altar terkutuk menukar darahmu dengan kekuatan atau emas.' },
+];
+
+export interface FloorData {
+  level: number;
+  name: string;
+  biome: BiomeId;
+  seed: string;
+  isEndless: boolean;
+  width: number;
+  height: number;
+  tiles: number[][];
+  revealed: boolean[][];
+  torchMap: number[][];
+  /** Animated sliding door progress (0 = closed, 1 = fully raised/open) */
+  doorAnim: Record<string, number>;
+  doorOpening: Record<string, boolean>;
+  spawnX: number;
+  spawnY: number;
+  spawnDir: Dir;
+  stairsX: number;
+  stairsY: number;
+  enemies: Enemy[];
+  props: Prop[];
+  secretFound: boolean;
+  trapTimers: Record<string, number>;
+  /** Maps lever/plate "x,y" to list of gate "gx,gy" coordinates */
+  gateLinks: Record<string, string[]>;
+}
+
+export type WeaponKind =
+  | 'shortsword'
+  | 'cleaver'
+  | 'sunblade'
+  | 'voidblade'
+  | 'frostaxe'
+  | 'bloodfang';
+
+export type OffhandKind = 'buckler' | 'tower' | 'dagger' | 'grimoire' | 'torchblade';
+
+export type ArmorKind = 'tunic' | 'leather' | 'ironplate' | 'shadowcloak' | 'dragonscale';
+
+export interface GearMeta {
+  name: string;
+  short: string;
+  descEn: string;
+  descId: string;
+}
+
+export const WEAPON_META: Record<WeaponKind, GearMeta> = {
+  shortsword: { name: 'Short Sword', short: 'SWORD', descEn: 'Balanced blade', descId: 'Pedang seimbang' },
+  cleaver: { name: 'Iron Cleaver', short: 'CLVR', descEn: '+5 ATK heavy chop', descId: '+5 ATK tebasan berat' },
+  sunblade: { name: 'Sunblade', short: 'SUNB', descEn: '+7 ATK, reach 2', descId: '+7 ATK, jangkauan 2' },
+  voidblade: { name: 'Voidblade', short: 'VOID', descEn: '+9 ATK, reach 2, +crit', descId: '+9 ATK, jangkauan 2, +crit' },
+  frostaxe: { name: 'Frost Axe', short: 'FRAX', descEn: '+11 ATK, chills foes', descId: '+11 ATK, membekukan' },
+  bloodfang: { name: 'Bloodfang', short: 'BFNG', descEn: '+10 ATK, crit heals', descId: '+10 ATK, crit menyembuh' },
+};
+
+export const OFFHAND_META: Record<OffhandKind, GearMeta> = {
+  buckler: { name: 'Buckler', short: 'BKLR', descEn: 'Standard guard/parry', descId: 'Tameng standar' },
+  tower: { name: 'Tower Shield', short: 'TOWR', descEn: '+DEF & wide parry', descId: '+DEF & parry lebar' },
+  dagger: { name: 'Twin Dagger', short: 'DW:D', descEn: 'Dual-wield +45% hit', descId: 'Dual-wield +45% DMG' },
+  grimoire: { name: 'Grimoire', short: 'TOME', descEn: '+30% MP, +20% spell', descId: '+30% MP, +20% sihir' },
+  torchblade: { name: 'Ember Blade', short: 'DW:F', descEn: 'Dual-wield burn slash', descId: 'Dual-wield tebasan api' },
+};
+
+export const ARMOR_META: Record<ArmorKind, GearMeta> = {
+  tunic: { name: 'Tunic', short: 'TUNC', descEn: 'Light starter cloth', descId: 'Kain ringan awal' },
+  leather: { name: 'Leather Mail', short: 'LTHR', descEn: '+2 Max HP, +stamina', descId: '+2 Max HP, +stamina' },
+  ironplate: { name: 'Iron Plate', short: 'IRON', descEn: '-1 incoming damage', descId: '-1 damage masuk' },
+  shadowcloak: { name: 'Shadow Cloak', short: 'SHDW', descEn: '+12% crit, no poison', descId: '+12% crit, kebal racun' },
+  dragonscale: { name: 'Dragonscale', short: 'DRGN', descEn: '-1 DMG, +2 HP, no psn', descId: '-1 DMG, +2 HP, kebal' },
+};
+
+export interface PlayerState {
+  heroClass: HeroClassId;
+  difficulty: DifficultyId;
+  mutator: MutatorId;
+  gx: number;
+  gy: number;
+  dir: Dir;
+  x: number;
+  y: number;
+  angle: number;
+  fromX: number;
+  fromY: number;
+  fromAngle: number;
+  moveT: number;
+  moveDur: number;
+  hp: number;
+  maxHp: number;
+  mp: number;
+  maxMp: number;
+  mpRegen: number;
+  stamina: number;
+  maxStamina: number;
+  staminaRegen: number;
+  atk: number;
+  critChance: number;
+  parryBonus: number;
+  weapon: WeaponKind;
+  offhand: OffhandKind;
+  armor: ArmorKind;
+  spell: SpellId;
+  spellsUnlocked: SpellId[];
+  spellCooldown: number;
+  passiveRelics: RelicId[];
+  killStreakForHeal: number;
+  poisonTimer: number;
+  poisonTick: number;
+  shieldTier: number;
+  keys: number;
+  potions: number;
+  gold: number;
+  relics: number;
+  score: number;
+  kills: number;
+  secrets: number;
+  parries: number;
+  spellsCast: number;
+  attackTimer: number;
+  attackDur: number;
+  attackCombo: number;
+  recoil: number;
+  castFlash: number;
+  blockActive: boolean;
+  blockTimer: number;
+  hurtFlash: number;
+  healFlash: number;
+  bobPhase: number;
+  bumpX: number;
+  bumpY: number;
+  invulnTimer: number;
+  mood: 'calm' | 'hit' | 'grin' | 'low' | 'guard';
+  moodTimer: number;
+  combosHit: number;
+  floorCurseSpeed: number;
+  altarPacts: number;
+}
+
+export type AchievementId =
+  | 'first_blood'
+  | 'parry_ace'
+  | 'secret_finder'
+  | 'mimic_slayer'
+  | 'spell_weaver'
+  | 'shopper'
+  | 'warden_bane'
+  | 'crypt_king'
+  | 'endless_delver'
+  | 'rich_raider'
+  | 'dual_wielder'
+  | 'frost_breaker'
+  | 'clock_smasher'
+  | 'void_slayer'
+  | 'combo_master'
+  | 'pact_bearer'
+  | 'lore_keeper';
+
+export interface AchievementDef {
+  id: AchievementId;
+  title: string;
+  descEn: string;
+  descId: string;
+}
+
+export const ACHIEVEMENTS: AchievementDef[] = [
+  { id: 'first_blood', title: 'First Blood', descEn: 'Slay your first foe', descId: 'Kalahkan musuh pertama' },
+  { id: 'parry_ace', title: 'Iron Reflex', descEn: 'Land 3 perfect parries', descId: 'Lakukan 3 parry sempurna' },
+  { id: 'secret_finder', title: 'Wall Breaker', descEn: 'Find a secret room', descId: 'Temukan ruangan rahasia' },
+  { id: 'mimic_slayer', title: 'Chest Hunter', descEn: 'Defeat a Mimic', descId: 'Kalahkan peti Mimic' },
+  { id: 'spell_weaver', title: 'Dot Mage', descEn: 'Cast 5 magic spells', descId: 'Gunakan 5 sihir' },
+  { id: 'combo_master', title: 'Alchemist', descEn: 'Trigger an elemental combo', descId: 'Picu combo elemen sihir' },
+  { id: 'pact_bearer', title: 'Hexed Soul', descEn: 'Accept a Cursed Altar pact', descId: 'Ambil pact Altar Terkutuk' },
+  { id: 'lore_keeper', title: 'Lore Seeker', descEn: 'Read 3 Lore Tablets', descId: 'Baca 3 Tablet Lore' },
+  { id: 'shopper', title: 'Crypt Patron', descEn: 'Buy from the Merchant', descId: 'Belanja di Pedagang' },
+  { id: 'warden_bane', title: 'Warden Bane', descEn: 'Slay the Iron Warden', descId: 'Kalahkan Iron Warden' },
+  { id: 'crypt_king', title: 'Crypt Sovereign', descEn: 'Defeat the Ossuary King', descId: 'Kalahkan Ossuary King' },
+  { id: 'dual_wielder', title: 'Twin Fangs', descEn: 'Equip a dual-wield offhand', descId: 'Pakai senjata tangan kiri' },
+  { id: 'frost_breaker', title: 'Glacier Bane', descEn: 'Slay a Frost Sentinel', descId: 'Kalahkan Frost Sentinel' },
+  { id: 'clock_smasher', title: 'Gear Breaker', descEn: 'Defeat the Brass Colossus', descId: 'Kalahkan Brass Colossus' },
+  { id: 'void_slayer', title: 'Void Sovereign', descEn: 'Defeat the Void Archon', descId: 'Kalahkan Void Archon' },
+  { id: 'endless_delver', title: 'Endless Diver', descEn: 'Reach Endless floor B11+', descId: 'Capai Endless lantai B11+' },
+  { id: 'rich_raider', title: 'Gold Hoarder', descEn: 'Hold 200+ gold in a run', descId: 'Kumpulkan 200+ gold dalam 1 run' },
+];
+
+export interface BestiaryMeta {
+  kind: EnemyKind;
+  name: string;
+  biome: string;
+  roleEn: string;
+  roleId: string;
+}
+
+export const BESTIARY_LIST: BestiaryMeta[] = [
+  { kind: 'slime', name: 'Moss Slime', biome: 'B1+', roleEn: 'Bouncy melee hopper', roleId: 'Monster lompat jarak dekat' },
+  { kind: 'skeleton', name: 'Skeleton', biome: 'B1+', roleEn: 'Telegraphed sword fighter', roleId: 'Pendekar tulang, enak diparry' },
+  { kind: 'spider', name: 'Crypt Spider', biome: 'B1+', roleEn: 'Fast poison ambush crawler', roleId: 'Laba-laba cepat beracun' },
+  { kind: 'bat', name: 'Gloom Bat', biome: 'B2+', roleEn: 'Ranged orb flyer', roleId: 'Penembak orb yang bisa dipantul' },
+  { kind: 'wraith', name: 'Cistern Wraith', biome: 'B2+', roleEn: 'Drifting frost caster', roleId: 'Hantu penembak es dingin' },
+  { kind: 'cultist', name: 'Ash Cultist', biome: 'B3+', roleEn: 'Twin-orb dark acolyte', roleId: 'Penyihir penembak orb kembar' },
+  { kind: 'golem', name: 'Stone Golem', biome: 'B3+', roleEn: 'Heavy slow-swing brute', roleId: 'Raksasa batu berdamage besar' },
+  { kind: 'mimic', name: 'Lantern Mimic', biome: 'B2+', roleEn: 'Disguised treasure chest', roleId: 'Peti jebakan yang menggigit' },
+  { kind: 'warden', name: 'Iron Warden', biome: 'B3 Boss', roleEn: 'Armored floor guardian', roleId: 'Boss penjaga besi lantai 3' },
+  { kind: 'king', name: 'Ossuary King', biome: 'B5 Boss', roleEn: 'Two-phase crypt sovereign', roleId: 'Boss tulang 2 fase' },
+  { kind: 'sentinel', name: 'Frost Sentinel', biome: 'B6 Mini', roleEn: 'Chilling lance guardian', roleId: 'Mini-boss tombak es' },
+  { kind: 'sporeling', name: 'Myco Shade', biome: 'B7+', roleEn: 'Venom spore stalker', roleId: 'Pengintai spora beracun' },
+  { kind: 'automaton', name: 'Brass Colossus', biome: 'B8 Boss', roleEn: 'Dual-cannon gear juggernaut', roleId: 'Boss mesin kuningan' },
+  { kind: 'archon', name: 'Void Archon', biome: 'B10 Boss', roleEn: 'Two-phase rift sovereign', roleId: 'Boss akhir alam void' },
+];
+
+export type CampUpgradeId = 'forge' | 'vial' | 'charm' | 'boot';
+
+export interface CampUpgradeDef {
+  id: CampUpgradeId;
+  npcEn: string;
+  npcId: string;
+  nameEn: string;
+  nameId: string;
+  descEn: string;
+  descId: string;
+  maxLevel: number;
+  baseCost: number;
+  costStep: number;
+}
+
+export const CAMP_UPGRADES: CampUpgradeDef[] = [
+  { id: 'forge', npcEn: 'Blacksmith', npcId: 'Pandai Besi', nameEn: 'Tempered Edge', nameId: 'Bilah Tempa', descEn: '+1 starting ATK / lv', descId: '+1 ATK awal / lv', maxLevel: 3, baseCost: 20, costStep: 18 },
+  { id: 'vial', npcEn: 'Alchemist', npcId: 'Alkemis', nameEn: 'Spare Flask', nameId: 'Botol Ekstra', descEn: '+1 starting Potion / lv', descId: '+1 Potion awal / lv', maxLevel: 2, baseCost: 25, costStep: 25 },
+  { id: 'charm', npcEn: 'Mystic', npcId: 'Mistik', nameEn: 'Mana Sigil', nameId: 'Sigil Mana', descEn: '+10 MP & +1 regen / lv', descId: '+10 MP & +1 regen / lv', maxLevel: 3, baseCost: 20, costStep: 20 },
+  { id: 'boot', npcEn: 'Scout', npcId: 'Pengintai', nameEn: 'Moss Cloak', nameId: 'Jubah Lumut', descEn: '+1 starting Max HP / lv', descId: '+1 Max HP awal / lv', maxLevel: 2, baseCost: 30, costStep: 30 },
+];
+
+export type QuestId = 'slay_foes' | 'parry_hits' | 'crack_secrets' | 'smash_urns' | 'reach_b3' | 'slay_skels';
+
+export interface QuestDef {
+  id: QuestId;
+  titleEn: string;
+  titleId: string;
+  goal: number;
+  rewardShards: number;
+}
+
+export const QUEST_POOL: QuestDef[] = [
+  { id: 'slay_foes', titleEn: 'Clear 8 monsters', titleId: 'Kalahkan 8 monster', goal: 8, rewardShards: 18 },
+  { id: 'slay_skels', titleEn: 'Defeat 4 Skeletons', titleId: 'Kalahkan 4 Skeleton', goal: 4, rewardShards: 22 },
+  { id: 'parry_hits', titleEn: 'Land 3 perfect parries', titleId: 'Lakukan 3 parry sempurna', goal: 3, rewardShards: 24 },
+  { id: 'smash_urns', titleEn: 'Smash 5 clay urns', titleId: 'Pecahkan 5 guci tanah', goal: 5, rewardShards: 16 },
+  { id: 'crack_secrets', titleEn: 'Crack 1 secret wall', titleId: 'Buka 1 dinding rahasia', goal: 1, rewardShards: 20 },
+  { id: 'reach_b3', titleEn: 'Reach floor B3', titleId: 'Capai lantai B3', goal: 1, rewardShards: 28 },
+];
+
+export interface ActiveQuest {
+  id: QuestId;
+  progress: number;
+  claimed: boolean;
+}
+
+export interface RunSaveSlotMeta {
+  id: string;
+  name: string;
+  floor: number;
+  floorName: string;
+  heroClass: HeroClassId;
+  difficulty: DifficultyId;
+  mutator: MutatorId;
+  hp: number;
+  maxHp: number;
+  score: number;
+  seed: string;
+  savedAt: number;
+}
+
+export interface RunSaveSnapshot {
+  meta: RunSaveSlotMeta;
+  floor: FloorData;
+  player: PlayerState;
+  elapsedSec: number;
+  runEndless: boolean;
+  activeSeed: string;
+  paletteId: PaletteId;
+}
+
+export interface SaveData {
+  bestFloor: number;
+  bestScore: number;
+  wins: number;
+  bestTimeSec: number | null;
+  unlockedEndless: boolean;
+  achievements: AchievementId[];
+  bestiary: Partial<Record<EnemyKind, number>>;
+  totalKills: number;
+  totalSecrets: number;
+  totalParries: number;
+  campShards: number;
+  campUpgrades: Record<CampUpgradeId, number>;
+  quests: ActiveQuest[];
+  loreFound: string[];
+  totalCombos: number;
+}
+
+export interface HudSnapshot {
+  mode: GameMode;
+  floor: number;
+  floorName: string;
+  biome: BiomeId;
+  seed: string;
+  isEndless: boolean;
+  heroClass: HeroClassId;
+  difficulty: DifficultyId;
+  mutator: MutatorId;
+  hp: number;
+  maxHp: number;
+  mp: number;
+  maxMp: number;
+  spell: SpellId;
+  spellsUnlocked: SpellId[];
+  spellCooldown: number;
+  passiveRelics: RelicId[];
+  poisoned: boolean;
+  gold: number;
+  score: number;
+  keys: number;
+  potions: number;
+  weapon: WeaponKind;
+  offhand: OffhandKind;
+  armor: ArmorKind;
+  atk: number;
+  def: number;
+  critChance: number;
+  kills: number;
+  parries: number;
+  secrets: number;
+  combosHit: number;
+  elapsedSec: number;
+  bestScore: number;
+  bestFloor: number;
+  wins: number;
+  unlockedEndless: boolean;
+  achievements: AchievementId[];
+  bestiary: Partial<Record<EnemyKind, number>>;
+  loreFound: string[];
+  totalCombos: number;
+  campShards: number;
+  campUpgrades: Record<CampUpgradeId, number>;
+  quests: ActiveQuest[];
+  saveSlots: RunSaveSlotMeta[];
+}
+
+export type VirtualButton =
+  | 'up'
+  | 'down'
+  | 'left'
+  | 'right'
+  | 'strafeLeft'
+  | 'strafeRight'
+  | 'a'
+  | 'b'
+  | 'select'
+  | 'start';

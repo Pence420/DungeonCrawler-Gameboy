@@ -69,6 +69,8 @@ const INITIAL_HUD: HudSnapshot = {
   spell: 'mend',
   spellsUnlocked: ['mend'],
   spellCooldown: 0,
+  mpReserve: 0,
+  curseKillsLeft: 0,
   passiveRelics: [],
   poisoned: false,
   gold: 15,
@@ -1070,6 +1072,23 @@ export default function App() {
                 <span>{isId ? 'Layar saja / Bodi' : 'Screen / Shell'}</span>
                 <span className="font-mono-num text-[#8b8a93]">G</span>
               </div>
+              <p className="leading-relaxed text-[#bcbab4]">
+                {isId
+                  ? 'Hadapi musuh dan parry saat bar tebasan penuh. Tahan serang setelah parry untuk mengisi tebasan berat lebih cepat. Lepas guard untuk pulihkan stamina. Di bawah 15, kamu kelelahan selama 1 detik.'
+                  : 'Face the enemy and parry as the melee meter fills. Hold attack after a parry to charge faster. Release guard to recover stamina. Below 15, you are exhausted for 1 second.'}
+              </p>
+              <p className="leading-relaxed text-[#bcbab4]">
+                {isId
+                  ? 'Regen MP menghabiskan cadangan per lantai. Kalahkan musuh untuk +10 MP.'
+                  : 'MP regen draws from a limited reserve each floor. Kills restore 10 MP.'}
+              </p>
+              <div className="flex justify-between text-[#c9c8c0]">
+                <span>{isId ? 'Cadangan MP' : 'MP reserve'}</span>
+                <span>{hud.mpReserve}</span>
+              </div>
+              {hud.curseKillsLeft > 0 && (
+                <p>{isId ? 'Kutukan tersisa' : 'Haste curse'} · {hud.curseKillsLeft} kills</p>
+              )}
             </div>
 
             {/* Difficulty & Run Mutators */}

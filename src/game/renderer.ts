@@ -1,9 +1,12 @@
+import { COMBAT, parryWindow } from './combat';
 import { isTileBlockingRay } from './dungeon';
 import { drawOutlinedText, drawPixelText } from './font';
 import { CEIL_TEXTURES, FLOOR_TEXTURES, SPRITES, Sprite, WALL_TEXTURES, blitSprite } from './textures';
 import {
   ARMOR_META,
   BiomeId,
+  DIR_DX,
+  DIR_DY,
   DifficultyId,
   EncounterState,
   Enemy,
@@ -336,6 +339,22 @@ export class GameBoyRenderer {
     if (st.mode === 'PLAYING') {
       for (const ft of st.floatingTexts) {
         drawOutlinedText(this.fb, this.w, SCREEN_H, ft.text, ft.x + ox, ft.y, ft.color, 0, 1, 'center');
+      }
+    }
+
+    // A frontal guard needs a readable warning for melee attacks outside the view.
+    if (st.mode === 'PLAYING') {
+      for (const e of floor.enemies) {
+        if (e.state !== 'windup' || e.telegraphKind === 'volley' || e.telegraphKind === 'nova') continue;
+        const dx = e.gx - player.gx;
+        const dy = e.gy - player.gy;
+        if (Math.abs(dx) + Math.abs(dy) !== 1) continue;
+        const forward = dx * DIR_DX[player.dir] + dy * DIR_DY[player.dir];
+        if (forward > 0) continue;
+        const side = dy * DIR_DX[player.dir] - dx * DIR_DY[player.dir];
+        const label = side === 0 ? '! REAR !' : side < 0 ? '! LEFT' : 'RIGHT !';
+        const x = side === 0 ? this.w / 2 : side < 0 ? 17 : this.w - 17;
+        drawOutlinedText(this.fb, this.w, SCREEN_H, label, x, side ? 55 : VIEW_H - 32, 3, 0, 1, 'center');
       }
     }
 
@@ -828,6 +847,7 @@ export class GameBoyRenderer {
       flash?: boolean;
       flipX?: boolean;
       telegraph?: boolean;
+      impactIn?: number;
       telegraphKind?: Enemy['telegraphKind'];
       stagger?: boolean;
       frozen?: boolean;
@@ -973,6 +993,7 @@ export class GameBoyRenderer {
         flash: e.hitFlash > 0 || (e.state === 'frozen' && Math.floor(time * 8) % 2 === 0),
         flipX,
         telegraph: e.state === 'windup',
+        impactIn: e.timer,
         telegraphKind: e.telegraphKind,
         stagger: e.state === 'stagger',
         frozen: e.state === 'frozen',
@@ -1047,8 +1068,12 @@ export class GameBoyRenderer {
 
       const hasBar = item.hpRatio !== undefined && item.hpRatio < 1 && item.hpRatio > 0 && transformY < 5;
       const statusY = hasBar ? Math.max(11, y0 - 11) : Math.max(11, y0 - 7);
-      if (item.telegraph && y0 > 12 && transformY < 6) {
-        const blink = Math.floor(time * 18) % 2 === 0;
+      if (item.telegraph && transformY < 6) {
+        // Close enemies can extend above the viewport. Keep the cue below the boss bar.
+        const cueY = Math.max(st.bossActive ? 25 : 13, statusY);
+        const remaining = item.impactIn ?? 0;
+        const imminent = remaining <= parryWindow(st.player);
+        const cueX = Math.max(15, Math.min(this.w - 16, spriteScreenX));
         const tLabel =
           item.telegraphKind === 'slam'
             ? '! SLAM'
@@ -1059,7 +1084,11 @@ export class GameBoyRenderer {
                 : item.telegraphKind === 'volley'
                   ? '! SHOT'
                   : '!';
-        drawOutlinedText(this.fb, this.w, SCREEN_H, tLabel, spriteScreenX, statusY, blink ? 3 : 2, 0, 1, 'center');
+        drawOutlinedText(this.fb, this.w, SCREEN_H, tLabel, cueX, cueY, imminent ? 3 : 2, 0, 1, 'center');
+        this.fillRect(cueX - 11, cueY + 6, 22, 4, 0);
+        this.fillRect(cueX - 10, cueY + 7, 20, 2, 1);
+        const fill = imminent ? 20 : Math.max(1, Math.round(20 * (1 - remaining / 0.85)));
+        this.fillRect(cueX - 10, cueY + 7, fill, 2, imminent ? 3 : 2);
       } else if (item.frozen && y0 > 12 && transformY < 6) {
         drawOutlinedText(this.fb, this.w, SCREEN_H, 'ICE', spriteScreenX, statusY, 3, 0, 1, 'center');
       } else if (item.burning && y0 > 12 && transformY < 6) {
@@ -1104,8 +1133,8 @@ export class GameBoyRenderer {
     const shieldLift = player.blockActive ? -22 : 0;
     let leftX = 12 + wingShift + idleBobX * 0.5 + (player.blockActive ? 28 + Math.floor(ox * 0.55) : 0) + shakeX;
     let leftY = VIEW_H - (isTome ? 24 + Math.sin(time * 4) * 2 : 22) + idleBobY * 0.5 + shieldLift + recoilY * 0.5 + shakeY;
-    if (isDual && player.attackTimer > 0) {
-      const p = 1 - player.attackTimer / player.attackDur;
+    if (isDual && player.attackTimer > 0 && player.attackDur > 0) {
+      const p = Math.max(0, 1 - player.attackTimer / player.attackDur);
       leftX += Math.sin(p * Math.PI) * 34;
       leftY -= Math.sin(p * Math.PI) * 16;
     }
@@ -1145,8 +1174,8 @@ export class GameBoyRenderer {
       }
     }
 
-    if (player.attackTimer > 0) {
-      const p = 1 - player.attackTimer / player.attackDur;
+    if (player.attackTimer > 0 && player.attackDur > 0) {
+      const p = Math.max(0, 1 - player.attackTimer / player.attackDur);
       const swing = Math.sin(p * Math.PI);
       if (player.attackCombo % 2 === 0) {
         swX = ox + 118 - p * 68 + shakeX;
@@ -1291,13 +1320,21 @@ export class GameBoyRenderer {
     this.fillRect(ox + 31, HUD_Y + 14, mpW, 2, 0);
     if (mpFill > 0) this.fillRect(ox + 31, HUD_Y + 14, mpFill, 2, 3);
     const sp = SPELLS[player.spell];
-    const ready = player.mp >= getEffectiveSpellMpCost(player.spell, player.offhand) && player.spellCooldown <= 0;
+    const ready = player.mp >= getEffectiveSpellMpCost(player.spell, player.offhand) && player.spellCooldown <= 0 && !player.blockActive && !player.attackTimer && !player.exhausted;
     drawPixelText(this.fb, this.w, SCREEN_H, `C:${sp.short}`, ox + 70, HUD_Y + 13, ready ? 3 : 1, 1);
 
     const stW = 36;
     const stFill = Math.round((player.stamina / player.maxStamina) * stW);
-    this.fillRect(ox + 31, HUD_Y + 18, stW, 1, 1);
-    if (stFill > 0) this.fillRect(ox + 31, HUD_Y + 18, stFill, 1, 2);
+    this.fillRect(ox + 31, HUD_Y + 18, stW, 3, 1);
+    if (stFill > 0) this.fillRect(ox + 31, HUD_Y + 18, stFill, 3, player.regenDelay ? 2 : 3);
+    this.fillRect(ox + 31 + Math.floor(stW * COMBAT.costs[0] / player.maxStamina), HUD_Y + 18, 1, 3, 0);
+    if (player.exhausted) {
+      drawOutlinedText(this.fb, this.w, SCREEN_H, 'EXHAUSTED', this.w / 2, VIEW_H - 23, 3, 0, 1, 'center');
+    } else if (player.parryCooldown > 0) {
+      const width = Math.round(28 * (1 - player.parryCooldown / COMBAT.parryCooldown));
+      this.fillRect(ox + 71, HUD_Y + 19, 28, 2, 1);
+      this.fillRect(ox + 71, HUD_Y + 19, width, 2, 3);
+    }
 
     drawPixelText(this.fb, this.w, SCREEN_H, `G:${player.gold}`, ox + 30, HUD_Y + 22, 3, 1);
     blitSprite(this.fb, this.w, SCREEN_H, SPRITES.icon_key_hud, ox + 64, HUD_Y + 22, 1);

@@ -188,7 +188,7 @@ export interface RelicDef {
 export const RELICS: Record<RelicId, RelicDef> = {
   fang: { id: 'fang', short: 'FANG', name: 'Vampire Fang', descEn: '+1 HP per 3 kills', descId: '+1 HP tiap 3 kill' },
   lantern: { id: 'lantern', short: 'LNTN', name: 'Ghost Lantern', descEn: 'Brighter vision', descId: 'Cahaya lebih luas' },
-  aegis_rune: { id: 'aegis_rune', short: 'THRN', name: 'Thorn Rune', descEn: 'Parry deals 8 DMG', descId: 'Parry balas 8 DMG' },
+  aegis_rune: { id: 'aegis_rune', short: 'THRN', name: 'Thorn Rune', descEn: 'Melee parry deals 5 DMG', descId: 'Parry jarak dekat balas 5 DMG' },
   compass: { id: 'compass', short: 'WAYF', name: 'Wayfinder', descEn: 'Marks stairs on compass', descId: 'Penanda tangga' },
   ember_ring: { id: 'ember_ring', short: 'EMBR', name: 'Ember Ring', descEn: 'Slashes can burn foes', descId: 'Tebasan bisa membakar' },
 };
@@ -209,7 +209,7 @@ export interface SpellDef {
 }
 
 export const SPELLS: Record<SpellId, SpellDef> = {
-  firebolt: { id: 'firebolt', name: 'FIREBOLT', short: 'FIRE', mpCost: 22, cooldown: 0.45, desc: 'SEARING ORB' },
+  firebolt: { id: 'firebolt', name: 'FIREBOLT', short: 'FIRE', mpCost: 22, cooldown: 0.7, desc: 'SEARING ORB' },
   frost: { id: 'frost', name: 'FROST NOVA', short: 'FRST', mpCost: 28, cooldown: 0.75, desc: 'FREEZE NEAR FOES' },
   mend: { id: 'mend', name: 'MEND LIGHT', short: 'MEND', mpCost: 34, cooldown: 0.9, desc: 'HEAL +2 HP' },
   thunder: { id: 'thunder', name: 'SMITE BOLT', short: 'BOLT', mpCost: 36, cooldown: 0.65, desc: 'HEAVY ARC DMG' },
@@ -238,15 +238,15 @@ export interface HeroClassDef {
 export const HERO_CLASSES: Record<HeroClassId, HeroClassDef> = {
   knight: {
     id: 'knight', name: 'KNIGHT', short: 'KNT', hp: 8, mp: 48, mpRegen: 5.5, atk: 7,
-    critChance: 0.12, parryBonus: 0.1, weapon: 'shortsword', spell: 'mend', perk: '+HP +PARRY',
+    critChance: 0.12, parryBonus: 0.05, weapon: 'shortsword', spell: 'mend', perk: '+HP +PARRY',
   },
   pyro: {
     id: 'pyro', name: 'PYROMANCER', short: 'PYR', hp: 5, mp: 90, mpRegen: 10.5, atk: 6,
     critChance: 0.15, parryBonus: 0, weapon: 'shortsword', spell: 'firebolt', perk: '+MP FIREBOLT',
   },
   rogue: {
-    id: 'rogue', name: 'ROGUE', short: 'ROG', hp: 6, mp: 64, mpRegen: 7.5, atk: 8,
-    critChance: 0.3, parryBonus: 0.04, weapon: 'shortsword', spell: 'frost', perk: '+CRIT FROST',
+    id: 'rogue', name: 'ROGUE', short: 'ROG', hp: 6, mp: 64, mpRegen: 7.5, atk: 7,
+    critChance: 0.22, parryBonus: 0.02, weapon: 'shortsword', spell: 'frost', perk: '+CRIT FROST',
   },
 };
 
@@ -312,6 +312,7 @@ export interface Enemy {
   burnTimer?: number;
   burnTick?: number;
   shockTimer?: number;
+  resolute?: boolean;
   telegraphKind?: 'slam' | 'volley' | 'charge' | 'nova';
   animPhase: number;
   isBoss?: boolean;
@@ -358,6 +359,7 @@ export interface Prop {
   x: number;
   y: number;
   used?: boolean;
+  bets?: number;
   bobOffset?: number;
   gateGroup?: number;
   loreId?: string;
@@ -501,18 +503,18 @@ export interface GearMeta {
 
 export const WEAPON_META: Record<WeaponKind, GearMeta> = {
   shortsword: { name: 'Short Sword', short: 'SWORD', descEn: 'Balanced blade', descId: 'Pedang seimbang' },
-  cleaver: { name: 'Iron Cleaver', short: 'CLVR', descEn: '+5 ATK heavy chop', descId: '+5 ATK tebasan berat' },
-  sunblade: { name: 'Sunblade', short: 'SUNB', descEn: '+7 ATK, reach 2', descId: '+7 ATK, jangkauan 2' },
-  voidblade: { name: 'Voidblade', short: 'VOID', descEn: '+9 ATK, reach 2, +crit', descId: '+9 ATK, jangkauan 2, +crit' },
-  frostaxe: { name: 'Frost Axe', short: 'FRAX', descEn: '+11 ATK, chills foes', descId: '+11 ATK, membekukan' },
-  bloodfang: { name: 'Bloodfang', short: 'BFNG', descEn: '+10 ATK, crit heals', descId: '+10 ATK, crit menyembuh' },
+  cleaver: { name: 'Iron Cleaver', short: 'CLVR', descEn: '+2 ATK heavy chop', descId: '+2 ATK tebasan berat' },
+  sunblade: { name: 'Sunblade', short: 'SUNB', descEn: '+2 ATK, reach 2', descId: '+2 ATK, jangkauan 2' },
+  voidblade: { name: 'Voidblade', short: 'VOID', descEn: '+2 ATK, reach 2, +crit', descId: '+2 ATK, jangkauan 2, +crit' },
+  frostaxe: { name: 'Frost Axe', short: 'FRAX', descEn: '+2 ATK, chills foes', descId: '+2 ATK, membekukan' },
+  bloodfang: { name: 'Bloodfang', short: 'BFNG', descEn: '+1 ATK, crit kill heals', descId: '+1 ATK, kill kritis +1 HP' },
 };
 
 export const OFFHAND_META: Record<OffhandKind, GearMeta> = {
   buckler: { name: 'Buckler', short: 'BKLR', descEn: 'Standard guard/parry', descId: 'Tameng standar' },
   tower: { name: 'Tower Shield', short: 'TOWR', descEn: '+DEF & wide parry', descId: '+DEF & parry lebar' },
-  dagger: { name: 'Twin Dagger', short: 'DW:D', descEn: 'Dual-wield +45% hit', descId: 'Dual-wield +45% DMG' },
-  grimoire: { name: 'Grimoire', short: 'TOME', descEn: '+30% MP, +20% spell', descId: '+30% MP, +20% sihir' },
+  dagger: { name: 'Twin Dagger', short: 'DW:D', descEn: 'Dual-wield +25% hit', descId: 'Dual-wield +25% DMG' },
+  grimoire: { name: 'Grimoire', short: 'TOME', descEn: '+30% MP regen, +20% spell', descId: '+30% MP regen, +20% sihir' },
   torchblade: { name: 'Ember Blade', short: 'DW:F', descEn: 'Dual-wield burn slash', descId: 'Dual-wield tebasan api' },
 };
 
@@ -539,6 +541,7 @@ export interface PlayerState {
   fromAngle: number;
   moveT: number;
   moveDur: number;
+  stepCooldown: number;
   hp: number;
   maxHp: number;
   mp: number;
@@ -547,6 +550,12 @@ export interface PlayerState {
   stamina: number;
   maxStamina: number;
   staminaRegen: number;
+  regenDelay: number;
+  exhausted: number;
+  parryCooldown: number;
+  potionCooldown: number;
+  mpReserve: number;
+  curseKillsLeft: number;
   atk: number;
   critChance: number;
   parryBonus: number;
@@ -728,6 +737,9 @@ export interface RunSaveSlotMeta {
 
 export interface RunSaveSnapshot {
   meta: RunSaveSlotMeta;
+  projectiles?: Projectile[];
+  shopItems?: ShopItem[];
+  worldTime?: number;
   floor: FloorData;
   player: PlayerState;
   elapsedSec: number;
@@ -755,6 +767,8 @@ export interface SaveData {
 }
 
 export interface HudSnapshot {
+  mpReserve: number;
+  curseKillsLeft: number;
   mode: GameMode;
   floor: number;
   floorName: string;

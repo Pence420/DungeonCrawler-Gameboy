@@ -265,8 +265,8 @@ export function makeEnemy(kind: EnemyKind, gx: number, gy: number, floor: number
     case 'warden':
       return {
         id, kind, name: 'IRON WARDEN', gx, gy, x: gx + 0.5, y: gy + 0.5,
-        hp: Math.round(68 * (floor > 3 ? 1 + (floor - 3) * 0.14 : 1)),
-        maxHp: Math.round(68 * (floor > 3 ? 1 + (floor - 3) * 0.14 : 1)),
+        hp: Math.round(85 * (floor > 3 ? 1 + (floor - 3) * 0.14 : 1)),
+        maxHp: Math.round(85 * (floor > 3 ? 1 + (floor - 3) * 0.14 : 1)),
         atk: 2, speed: 1.25, state: 'idle', timer: 0,
         actionCooldown: 0.9, hitFlash: 0, animPhase: 0,
         isBoss: true, phase: 1, xpGold: 110, range: 1,

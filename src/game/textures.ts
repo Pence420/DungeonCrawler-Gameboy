@@ -37,33 +37,73 @@ function hash2D(x: number, y: number, seed: number): number {
 // ============================================================
 function makeBrickWall(seed: number, moss = false, skull = false, cracked = false): Uint8Array {
   const tex = new Uint8Array(TEX_SIZE * TEX_SIZE);
+  // Subtle staggered ashlar stone with rounded bevels, mortar shadow & micro-grain
   for (let y = 0; y < TEX_SIZE; y++) {
     const row = Math.floor(y / 8);
     const localY = y % 8;
-    const offset = row % 2 === 1 ? 8 : 0;
+    const offset = row % 2 === 1 ? 8 : row === 2 ? 4 : 0;
     for (let x = 0; x < TEX_SIZE; x++) {
-      const bx = (x + offset) % 16;
-      const brickId = row * 4 + Math.floor((x + offset) / 16);
+      const shiftedX = (x + offset) % TEX_SIZE;
+      const brickW = 16;
+      const bx = shiftedX % brickW;
+      const brickId = row * 4 + Math.floor(shiftedX / brickW);
       const r = hash2D(x, y, seed);
+      const r2 = hash2D(x >> 1, y >> 1, seed + 53);
       const br = hash2D(brickId, row, seed + 19);
 
       let c = 2;
-      if (localY === 0 || bx === 0) c = 0;
-      else if (localY === 7 || bx === 15) c = 1;
-      else if (localY === 1 || bx === 1) c = br > 0.35 ? 3 : 2;
-      else {
-        c = br > 0.65 ? 2 : br > 0.25 ? 2 : 1;
-        if (r > 0.86) c = Math.max(0, c - 1);
-        else if (r < 0.14) c = Math.min(3, c + 1);
+      // Mortar joints with soft bevel edges
+      if (localY === 0 || bx === 0) {
+        c = r > 0.72 ? 1 : 0;
+      } else if (localY === 7 || bx === brickW - 1) {
+        c = 1;
+      } else if (localY === 1 && bx > 0 && bx < brickW - 1) {
+        // Upper stone highlight lip (softened so it doesn't strobe)
+        c = br > 0.52 ? 3 : 2;
+      } else if (bx === 1 && localY > 1 && localY < 7) {
+        c = br > 0.65 ? 3 : 2;
+      } else {
+        // Rich stone face with broad mottled grain
+        c = br > 0.58 ? 2 : br > 0.18 ? 2 : 1;
+        if (r2 > 0.72) c = Math.max(1, c - 1);
+        else if (r2 < 0.16 && localY < 5) c = Math.min(3, c + 1);
+        // Subtle fine pitting
+        if (r > 0.93) c = Math.max(0, c - 1);
+        else if (r < 0.045 && localY < 4) c = Math.min(3, c + 1);
       }
 
+      // Chipped stone corners on select bricks
+      if (
+        ((localY === 1 && bx === 1) || (localY === 1 && bx === brickW - 2) ||
+          (localY === 6 && bx === 1) || (localY === 6 && bx === brickW - 2)) &&
+        br > 0.48
+      ) {
+        c = 1;
+      }
+
+      // Architectural ceiling cornice & floor plinth ambient occlusion
       if (y === 0 || y === 31) c = 0;
       else if (y === 1 || y === 30) c = Math.min(c, 1);
+      else if (y === 2) c = Math.min(c, 2);
+      else if (y === 29) c = r > 0.5 ? 1 : Math.min(c, 2);
 
-      if (moss && (hash2D(x, 0, seed + 7) > 0.52 || y > 22 || y < 5)) {
-        const drop = Math.floor(hash2D(x, 1, seed + 33) * 14) + 3;
-        if (y < drop || (y > 24 && r > 0.35)) {
-          c = r > 0.55 ? 0 : r > 0.22 ? 1 : 2;
+      // Organic hanging moss clusters & creeping base moss
+      if (moss) {
+        const vineWave =
+          Math.sin((x + seed) * 0.42) * 3.2 +
+          Math.cos((x + seed * 0.5) * 0.95) * 2.1;
+        const topDrop = Math.floor(4.5 + vineWave + hash2D(x >> 1, 1, seed + 33) * 4);
+        const cluster =
+          hash2D(x >> 1, y >> 1, seed + 71) > 0.66 &&
+          Math.hypot(x - 8, y - 16) < 6;
+        const bottomCreep = 28 - Math.floor(hash2D(x >> 1, 2, seed + 89) * 5 + Math.sin(x * 0.6) * 1.4);
+
+        if (y > 0 && y < topDrop) {
+          c = y === topDrop - 1 ? 0 : (x + y) % 3 === 0 ? 2 : 1;
+        } else if (y >= bottomCreep && y < 31) {
+          c = y === bottomCreep ? 2 : r2 > 0.55 ? 1 : 0;
+        } else if (cluster && y > 3 && y < 29) {
+          c = r > 0.5 ? 1 : 2;
         }
       }
 
@@ -72,26 +112,36 @@ function makeBrickWall(seed: number, moss = false, skull = false, cracked = fals
   }
 
   if (skull) {
-    for (let y = 7; y <= 25; y++) {
-      for (let x = 9; x <= 22; x++) {
+    // Recessed gothic arched stone niche with detailed shaded skull
+    for (let y = 6; y <= 26; y++) {
+      for (let x = 8; x <= 23; x++) {
         const dx = x - 15.5;
-        if (y < 14 && dx * dx + (y - 13) * (y - 13) > 42) continue;
-        if (y === 25) tex[y * TEX_SIZE + x] = 3;
-        else if (y === 7 || x === 9 || x === 22) tex[y * TEX_SIZE + x] = 1;
-        else tex[y * TEX_SIZE + x] = 0;
+        if (y < 14 && dx * dx + (y - 13) * (y - 13) > 54) continue;
+        const onOuter =
+          y === 26 ||
+          x === 8 ||
+          x === 23 ||
+          (y < 14 && dx * dx + (y - 13) * (y - 13) > 40);
+        if (onOuter) {
+          tex[y * TEX_SIZE + x] = y === 26 ? 3 : y < 11 ? 2 : 1;
+        } else if (y === 25) {
+          tex[y * TEX_SIZE + x] = 2;
+        } else {
+          tex[y * TEX_SIZE + x] = 0;
+        }
       }
     }
     const sk = parseAsciiSprite([
-      '..333333..',
-      '.33333333.',
-      '.32333323.',
-      '.30033003.',
-      '.30022003.',
-      '.33300333.',
-      '..333333..',
-      '..202020..',
-      '..232323..',
-      '...1111...',
+      '..233332..',
+      '.23333332.',
+      '.23233232.',
+      '.20022002.',
+      '.20022002.',
+      '.23200232.',
+      '..233332..',
+      '..102021..',
+      '..121212..',
+      '...0110...',
     ]);
     for (let sy = 0; sy < sk.h; sy++) {
       for (let sx = 0; sx < sk.w; sx++) {
@@ -102,22 +152,26 @@ function makeBrickWall(seed: number, moss = false, skull = false, cracked = fals
   }
 
   if (cracked) {
+    // Deep branching fracture with beveled bright stone lip & rubble chips
     const crackPts: [number, number][] = [
       [15, 2], [16, 3], [15, 4], [14, 5], [14, 6], [15, 7], [16, 8], [17, 9],
       [16, 10], [15, 11], [13, 12], [12, 13], [13, 14], [14, 15], [16, 16],
       [17, 17], [18, 18], [17, 19], [16, 20], [15, 21], [14, 22], [15, 23],
       [16, 24], [15, 25], [13, 26], [12, 27], [11, 28],
-      [17, 10], [18, 10], [19, 11], [20, 12],
-      [11, 14], [10, 15], [9, 15],
+      [17, 10], [18, 10], [19, 11], [20, 12], [21, 13],
+      [11, 14], [10, 15], [9, 15], [8, 16],
       [18, 19], [19, 20], [20, 20], [21, 21],
     ];
     for (const [cx, cy] of crackPts) {
       if (cx > 0 && cy > 0 && cx < 31 && cy < 31) {
         tex[cy * TEX_SIZE + cx] = 0;
-        if (cx + 1 < 31 && tex[cy * TEX_SIZE + cx + 1] > 0) {
-          tex[cy * TEX_SIZE + cx + 1] = 3;
-        }
+        if (cx + 1 < 31) tex[cy * TEX_SIZE + cx + 1] = 3;
+        if (cx - 1 > 0 && tex[cy * TEX_SIZE + cx - 1] > 1) tex[cy * TEX_SIZE + cx - 1] = 1;
       }
+    }
+    // Fallen chips at base hint at hollow wall
+    for (const [rx, ry] of [[10, 29], [13, 29], [16, 29], [14, 28]]) {
+      tex[ry * TEX_SIZE + rx] = 2;
     }
   }
 
@@ -126,19 +180,27 @@ function makeBrickWall(seed: number, moss = false, skull = false, cracked = fals
 
 function makeCisternWall(): Uint8Array {
   const tex = makeBrickWall(77, false, false, false);
-  // Damp arch water-line stain & arched iron drainage grate!
   for (let y = 0; y < TEX_SIZE; y++) {
     for (let x = 0; x < TEX_SIZE; x++) {
       const idx = y * TEX_SIZE + x;
-      if (y >= 24) {
-        const wave = Math.round(Math.sin(x * 0.7) * 1.2);
-        if (y + wave === 24) tex[idx] = 3;
-        else if (y > 26 && (x + y) % 3 === 0) tex[idx] = 0;
-        else tex[idx] = Math.max(0, tex[idx] - 1);
+      const r = hash2D(x, y, 307);
+      // Vertical damp seepage streaks down from top cornice
+      if (hash2D(x >> 1, 0, 311) > 0.7 && y > 1 && y < 23 && r > 0.25) {
+        tex[idx] = Math.max(0, tex[idx] - 1);
       }
-      // Small arched pipe/grate near center
-      if (x >= 12 && x <= 19 && y >= 11 && y <= 18) {
-        if (x === 12 || x === 19 || y === 11 || y === 18) tex[idx] = 3;
+      // Subtle waterline sheen & darker wet lower masonry
+      const wave = Math.round(Math.sin(x * 0.52) * 1.1);
+      if (y + wave === 23) tex[idx] = 3;
+      else if (y + wave === 24) tex[idx] = 2;
+      else if (y > 24 && y < 31) {
+        tex[idx] = (x + y) % 5 === 0 ? 1 : 0;
+      }
+      // Arched recessed iron drainage grate in center
+      const dx = x - 15.5;
+      const inArch = y >= 10 && y <= 19 && Math.abs(dx) <= 4.5 && (y >= 14 || dx * dx + (y - 14) * (y - 14) <= 20);
+      if (inArch) {
+        const edge = Math.abs(dx) >= 3.5 || y === 19 || (y < 14 && dx * dx + (y - 14) * (y - 14) > 12);
+        if (edge) tex[idx] = y === 19 ? 3 : 2;
         else tex[idx] = x % 2 === 0 ? 1 : 0;
       }
     }
@@ -148,15 +210,23 @@ function makeCisternWall(): Uint8Array {
 
 function makeAshWall(): Uint8Array {
   const tex = makeBrickWall(103, false, false, false);
-  // Glowing ember veins etched between dark basalt bricks!
+  // Darkened scorched volcanic basalt with branching ember fissures
   for (let y = 0; y < TEX_SIZE; y++) {
     for (let x = 0; x < TEX_SIZE; x++) {
       const idx = y * TEX_SIZE + x;
       const r = hash2D(x, y, 211);
-      if (tex[idx] === 0 && ((y === 16 && x > 3 && x < 28) || (x === 16 && y > 8 && y < 24))) {
-        tex[idx] = r > 0.35 ? 3 : 2;
-      } else if (tex[idx] === 2 && r > 0.52) {
-        tex[idx] = 1;
+      // Darken mid-tones slightly for basalt mood
+      if (tex[idx] === 3 && r > 0.4) tex[idx] = 2;
+      else if (tex[idx] === 2 && r > 0.48) tex[idx] = 1;
+      // Glowing ember veins along select mortar seams
+      if (
+        (y === 16 && x > 4 && x < 27) ||
+        (y === 8 && x > 14 && x < 25) ||
+        (x === 16 && y > 8 && y < 24)
+      ) {
+        tex[idx] = r > 0.4 ? 3 : 2;
+      } else if (y === 15 && x > 5 && x < 26 && r > 0.65) {
+        tex[idx] = 2;
       }
     }
   }
@@ -167,15 +237,27 @@ function makePillarWall(): Uint8Array {
   const tex = new Uint8Array(TEX_SIZE * TEX_SIZE);
   for (let y = 0; y < TEX_SIZE; y++) {
     for (let x = 0; x < TEX_SIZE; x++) {
-      if (y < 5 || y > 26) {
-        const edge = y === 0 || y === 4 || y === 27 || y === 31;
-        tex[y * TEX_SIZE + x] = edge ? 0 : y === 1 || y === 28 ? 3 : 2;
+      const r = hash2D(x, y, 409);
+      // Sculpted capital (top) & stepped plinth (bottom)
+      if (y < 6 || y > 25) {
+        const edge = y === 0 || y === 5 || y === 26 || y === 31;
+        const stepIn = (y === 4 || y === 27) && (x < 2 || x > 29);
+        if (edge || stepIn) tex[y * TEX_SIZE + x] = 0;
+        else if (y === 1 || y === 28) tex[y * TEX_SIZE + x] = x < 3 || x > 28 ? 1 : 3;
+        else if (y === 2 || y === 29) tex[y * TEX_SIZE + x] = x < 4 || x > 27 ? 1 : 2;
+        else tex[y * TEX_SIZE + x] = r > 0.8 ? 1 : 2;
       } else {
+        // Cylindrical shaded fluted column with subtle stone band at center
+        const nx = (x - 15.5) / 14;
+        const cyl = Math.max(0, 1 - nx * nx * 0.92);
         const flute = x % 4;
-        const shade = x < 4 || x > 27 ? 0 : x < 7 || x > 24 ? 1 : 2;
-        if (flute === 0) tex[y * TEX_SIZE + x] = 0;
-        else if (flute === 1) tex[y * TEX_SIZE + x] = Math.min(3, shade + 1);
-        else tex[y * TEX_SIZE + x] = shade;
+        let base = cyl > 0.72 ? 2 : cyl > 0.35 ? 1 : 0;
+        if (x < 3 || x > 28) base = 0;
+        else if (y === 15 || y === 16) base = y === 15 ? Math.min(3, base + 1) : 1;
+        else if (flute === 0) base = 0;
+        else if (flute === 1 && cyl > 0.3) base = Math.min(3, base + 1);
+        else if (r > 0.92) base = Math.max(0, base - 1);
+        tex[y * TEX_SIZE + x] = base;
       }
     }
   }
@@ -186,43 +268,57 @@ function makeDoorWall(locked: boolean, boss = false): Uint8Array {
   const tex = new Uint8Array(TEX_SIZE * TEX_SIZE);
   for (let y = 0; y < TEX_SIZE; y++) {
     for (let x = 0; x < TEX_SIZE; x++) {
-      const inFrame = x < 4 || x > 27 || y < 3;
+      // Beveled stone arch frame surrounding the door
+      const dx = x - 15.5;
+      const archCut = y < 8 && dx * dx + (y - 8) * (y - 8) > 132;
+      const inFrame = x < 4 || x > 27 || y < 3 || archCut;
       if (inFrame) {
         const seam = y % 8 === 0 || x === 3 || x === 28 || y === 2;
-        tex[y * TEX_SIZE + x] = seam ? 0 : x === 4 || x === 27 ? 3 : (x + y) % 5 === 0 ? 1 : 2;
+        const r = hash2D(x, y, 521);
+        tex[y * TEX_SIZE + x] = seam ? 0 : x === 4 || x === 27 ? 3 : r > 0.78 ? 1 : 2;
         continue;
       }
       if (locked || boss) {
+        // Forged iron bars with cross-bracing & bevel highlights
         const bar = x % 4 === 0 || x % 4 === 1;
-        const cross = y === 8 || y === 16 || y === 24;
-        if (bar || cross) {
-          tex[y * TEX_SIZE + x] = x % 4 === 0 || y === 8 || y === 16 || y === 24 ? 3 : 1;
-          if (cross && (y === 9 || y === 17 || y === 25)) tex[y * TEX_SIZE + x] = 0;
+        const cross = y === 9 || y === 17 || y === 25;
+        if (cross) {
+          tex[y * TEX_SIZE + x] = x % 4 === 0 ? 3 : 2;
+        } else if (y === 10 || y === 18 || y === 26) {
+          tex[y * TEX_SIZE + x] = 0;
+        } else if (bar) {
+          tex[y * TEX_SIZE + x] = x % 4 === 0 ? 2 : 1;
+          if (y === 4 || y === 30) tex[y * TEX_SIZE + x] = 3;
         } else {
           tex[y * TEX_SIZE + x] = 0;
         }
       } else {
+        // Heavy oak plank door with wood grain, iron straps, rivets & ring knocker
         const plank = x % 6 === 0;
-        const band = y === 9 || y === 10 || y === 23 || y === 24;
-        if (band) tex[y * TEX_SIZE + x] = x % 5 === 0 ? 3 : 0;
-        else if (plank) tex[y * TEX_SIZE + x] = 0;
-        else {
+        const band = y === 9 || y === 10 || y === 22 || y === 23;
+        if (band) {
+          const rivet = (x === 7 || x === 12 || x === 19 || x === 24) && (y === 9 || y === 22);
+          tex[y * TEX_SIZE + x] = rivet ? 3 : y === 9 || y === 22 ? 1 : 0;
+        } else if (plank) {
+          tex[y * TEX_SIZE + x] = 0;
+        } else {
           const grain = hash2D(x, Math.floor(y / 3), 88);
-          tex[y * TEX_SIZE + x] = grain > 0.6 ? 2 : 1;
+          const edgeLight = x % 6 === 1;
+          tex[y * TEX_SIZE + x] = edgeLight ? 2 : grain > 0.55 ? 2 : 1;
         }
       }
     }
   }
   if (locked) {
     const pad = parseAsciiSprite([
-      '..3333..',
+      '..2332..',
       '.300003.',
       '.30..03.',
-      '33333333',
-      '32200223',
-      '32200223',
-      '32220223',
-      '31111113',
+      '23333332',
+      '22200222',
+      '22200222',
+      '22110122',
+      '11111111',
       '.000000.',
     ]);
     for (let py = 0; py < pad.h; py++) {
@@ -232,20 +328,25 @@ function makeDoorWall(locked: boolean, boss = false): Uint8Array {
       }
     }
   } else if (!boss) {
-    tex[17 * TEX_SIZE + 23] = 3;
-    tex[18 * TEX_SIZE + 22] = 3;
-    tex[18 * TEX_SIZE + 24] = 3;
-    tex[19 * TEX_SIZE + 23] = 3;
-    tex[18 * TEX_SIZE + 23] = 0;
+    // Forged ring knocker / handle
+    tex[15 * TEX_SIZE + 23] = 3;
+    tex[16 * TEX_SIZE + 22] = 2;
+    tex[16 * TEX_SIZE + 24] = 3;
+    tex[17 * TEX_SIZE + 22] = 2;
+    tex[17 * TEX_SIZE + 24] = 3;
+    tex[18 * TEX_SIZE + 23] = 3;
+    tex[16 * TEX_SIZE + 23] = 0;
+    tex[17 * TEX_SIZE + 23] = 0;
   } else {
+    // Boss cathedral crest seal
     const sig = parseAsciiSprite([
       '3.3.3.3',
-      '3333333',
-      '3033303',
-      '3003003',
-      '3330333',
-      '.30303.',
-      '..333..',
+      '2333332',
+      '2033302',
+      '2003002',
+      '2330332',
+      '.20302.',
+      '..232..',
     ]);
     for (let py = 0; py < sig.h; py++) {
       for (let px = 0; px < sig.w; px++) {
@@ -261,24 +362,33 @@ function makeStairsWall(): Uint8Array {
   const tex = new Uint8Array(TEX_SIZE * TEX_SIZE);
   for (let y = 0; y < TEX_SIZE; y++) {
     for (let x = 0; x < TEX_SIZE; x++) {
-      if (x < 4 || x > 27 || y < 4) {
-        tex[y * TEX_SIZE + x] = x === 3 || x === 28 || y === 3 ? 0 : (x + y) % 7 === 0 ? 1 : 2;
+      const dx = x - 15.5;
+      const inArch = y >= 4 && x >= 4 && x <= 27 && (y >= 9 || dx * dx + (y - 9) * (y - 9) <= 125);
+      if (!inArch) {
+        const seam = y % 8 === 0 || x === 3 || x === 28;
+        const r = hash2D(x, y, 613);
+        tex[y * TEX_SIZE + x] = seam ? 0 : x === 4 || x === 27 ? 3 : r > 0.72 ? 1 : 2;
       } else {
+        // Descending stone steps with crisp tread highlights and receding wall shadows
         const step = Math.floor((y - 4) / 4);
         const ly = (y - 4) % 4;
         const margin = Math.max(0, 6 - step);
         if (x >= 4 + margin && x <= 27 - margin) {
           tex[y * TEX_SIZE + x] = ly === 0 ? 3 : ly === 1 ? 2 : ly === 2 ? 1 : 0;
         } else {
-          tex[y * TEX_SIZE + x] = step % 2 === 0 ? 1 : 0;
+          const brick = y % 4 === 0;
+          tex[y * TEX_SIZE + x] = brick ? 0 : step % 2 === 0 ? 1 : 0;
         }
       }
     }
   }
+  // Glowing arch keystone beckoning downward
   tex[1 * TEX_SIZE + 15] = 3;
   tex[1 * TEX_SIZE + 16] = 3;
   tex[2 * TEX_SIZE + 15] = 3;
   tex[2 * TEX_SIZE + 16] = 3;
+  tex[3 * TEX_SIZE + 14] = 2;
+  tex[3 * TEX_SIZE + 17] = 2;
   return tex;
 }
 
@@ -295,16 +405,18 @@ function makeGateWall(): Uint8Array {
       const cross = y === 7 || y === 15 || y === 23;
       if (cross) {
         tex[y * TEX_SIZE + x] = x % 5 === 1 ? 3 : 2;
+      } else if (y === 8 || y === 16 || y === 24) {
+        tex[y * TEX_SIZE + x] = 0;
       } else if (bar) {
-        tex[y * TEX_SIZE + x] = x % 5 === 1 ? 3 : 1;
-        if (y > 27) tex[y * TEX_SIZE + x] = 3; // spiked tips
+        tex[y * TEX_SIZE + x] = x % 5 === 1 ? 2 : 1;
+        if (y > 27) tex[y * TEX_SIZE + x] = x % 5 === 1 ? 3 : 2;
       } else {
-        // transparent dark dungeon gap behind bars
         tex[y * TEX_SIZE + x] = 0;
       }
     }
   }
-  // Small glowing rune rivet in center bar
+  tex[14 * TEX_SIZE + 15] = 2;
+  tex[14 * TEX_SIZE + 16] = 2;
   tex[15 * TEX_SIZE + 15] = 3;
   tex[15 * TEX_SIZE + 16] = 3;
   tex[16 * TEX_SIZE + 15] = 2;
@@ -314,19 +426,26 @@ function makeGateWall(): Uint8Array {
 
 function makeFrostWall(): Uint8Array {
   const tex = makeBrickWall(131, false, false, false);
-  // Crisp glacial ice facets & diagonal frost glint lines
+  // Sculpted glacial ice blocks with clean diagonal bevel facets & icicles
   for (let y = 0; y < TEX_SIZE; y++) {
     for (let x = 0; x < TEX_SIZE; x++) {
       const idx = y * TEX_SIZE + x;
-      const diag = (x + y) % 11 === 0;
-      const rim = (x - y + 32) % 13 === 0;
+      const r = hash2D(x, y, 401);
+      const diag1 = (x + y) % 13 === 0;
+      const diag2 = (x + y) % 13 === 1;
       if (y === 0 || y === 31) tex[idx] = 0;
-      else if (diag && y > 3 && y < 28) tex[idx] = 3;
-      else if (rim && tex[idx] === 1) tex[idx] = 2;
-      else if (tex[idx] === 2) tex[idx] = 3;
-      else if (tex[idx] === 0 && (x % 8 !== 0 && y % 8 !== 0)) tex[idx] = 1;
-      if (y > 26 && hash2D(x, y, 401) > 0.45) tex[idx] = 3;
-      if (y < 4 && (x % 5 === 0 || (x % 5 === 1 && y < 2))) tex[idx] = 3; // icicles
+      else if (diag1 && y > 3 && y < 27) tex[idx] = 3;
+      else if (diag2 && y > 3 && y < 27) tex[idx] = 2;
+      else if (tex[idx] === 0 && x % 8 !== 0 && y % 8 !== 0) tex[idx] = 1;
+      // Snow drift along lower ledge
+      if (y >= 27 - Math.floor(Math.sin(x * 0.45) * 1.3 + 1.3) && y < 31) {
+        tex[idx] = y === 30 ? 1 : r > 0.25 ? 3 : 2;
+      }
+      // Sculpted icicles hanging from cornice
+      const icicleLen = [0, 3, 5, 2, 0, 1, 4, 6, 3, 1][x % 10];
+      if (y > 0 && y <= icicleLen) {
+        tex[idx] = y === icicleLen ? 3 : x % 2 === 0 ? 3 : 2;
+      }
     }
   }
   return tex;
@@ -334,18 +453,22 @@ function makeFrostWall(): Uint8Array {
 
 function makeFungalWall(): Uint8Array {
   const tex = makeBrickWall(157, true, false, false);
-  // Glowing mushroom spots & hanging mycelial tendrils
+  // Layered glowing shelf mushrooms & hanging mycelial tendrils
   for (let y = 0; y < TEX_SIZE; y++) {
     for (let x = 0; x < TEX_SIZE; x++) {
       const idx = y * TEX_SIZE + x;
-      const cap1 = Math.hypot(x - 10, (y - 12) * 1.6) < 4.8 && y <= 13;
-      const cap2 = Math.hypot(x - 23, (y - 20) * 1.5) < 4.2 && y <= 21;
-      if (cap1 || cap2) {
-        tex[idx] = (x + y) % 4 === 0 ? 3 : 2;
-      } else if ((x === 10 && y > 13 && y < 19) || (x === 23 && y > 21 && y < 26)) {
+      const d1 = Math.hypot((x - 10) * 0.85, (y - 12) * 1.65);
+      const d2 = Math.hypot((x - 23) * 0.9, (y - 20) * 1.6);
+      if (d1 < 5.0 && y <= 13) {
+        tex[idx] = y === 13 ? 1 : d1 < 2.2 ? 3 : (x + y) % 4 === 0 ? 3 : 2;
+      } else if (d2 < 4.4 && y <= 21) {
+        tex[idx] = y === 21 ? 1 : d2 < 2.0 ? 3 : (x + y) % 4 === 0 ? 3 : 2;
+      } else if ((x === 10 && y > 13 && y < 19) || (x === 23 && y > 21 && y < 27)) {
+        tex[idx] = 2;
+      } else if ((x === 9 && y > 13 && y < 18) || (x === 22 && y > 21 && y < 26)) {
+        tex[idx] = 0;
+      } else if (hash2D(x, y, 509) > 0.965) {
         tex[idx] = 3;
-      } else if (hash2D(x, y, 509) > 0.94) {
-        tex[idx] = 3; // bioluminescent spore dot
       }
     }
   }
@@ -354,31 +477,52 @@ function makeFungalWall(): Uint8Array {
 
 function makeClockWall(): Uint8Array {
   const tex = new Uint8Array(TEX_SIZE * TEX_SIZE);
-  // Riveted brass plates with carved clockwork gear motif!
+  // Riveted brass plates with interlocking double clockwork gears
   for (let y = 0; y < TEX_SIZE; y++) {
     for (let x = 0; x < TEX_SIZE; x++) {
       const idx = y * TEX_SIZE + x;
-      const frame = x === 0 || y === 0 || x === 31 || y === 31 || x === 16 || y === 16;
+      const frame = x === 0 || y === 0 || x === 31 || y === 31;
+      const innerSeam = x === 16 || y === 16;
       if (frame) {
         tex[idx] = 0;
         continue;
       }
+      if (x === 1 || y === 1) {
+        tex[idx] = 3;
+        continue;
+      }
+      if (x === 30 || y === 30) {
+        tex[idx] = 1;
+        continue;
+      }
       const rivet =
-        (x === 3 || x === 28 || x === 13 || x === 19) &&
-        (y === 3 || y === 28 || y === 13 || y === 19);
+        (x === 3 || x === 28) && (y === 3 || y === 28 || y === 15 || y === 17);
       if (rivet) {
         tex[idx] = 3;
         continue;
       }
-      const dx = x - 16;
-      const dy = y - 16;
-      const d = Math.hypot(dx, dy);
-      const ang = Math.atan2(dy, dx);
-      const tooth = Math.sin(ang * 8) > 0.15;
-      if (d < 4) tex[idx] = d < 2 ? 0 : 3;
-      else if (d >= 7 && d <= 10) tex[idx] = tooth ? 3 : 1;
-      else if (d > 10 && d <= 12.2 && tooth) tex[idx] = 2;
-      else tex[idx] = (x + y) % 5 === 0 ? 1 : 2;
+      // Large center-left gear + small interlocking upper-right gear
+      const dx1 = x - 12;
+      const dy1 = y - 18;
+      const d1 = Math.hypot(dx1, dy1);
+      const a1 = Math.atan2(dy1, dx1);
+      const t1 = Math.sin(a1 * 8) > 0.2;
+
+      const dx2 = x - 23;
+      const dy2 = y - 10;
+      const d2 = Math.hypot(dx2, dy2);
+      const a2 = Math.atan2(dy2, dx2);
+      const t2 = Math.sin(a2 * 6 + 0.5) > 0.15;
+
+      if (d1 < 2.2) tex[idx] = 0;
+      else if (d1 < 3.6) tex[idx] = 3;
+      else if (d1 >= 6.4 && d1 <= 8.6) tex[idx] = t1 ? 3 : 2;
+      else if (d1 > 8.6 && d1 <= 10.6 && t1) tex[idx] = 1;
+      else if (d2 < 1.8) tex[idx] = 0;
+      else if (d2 >= 3.2 && d2 <= 4.8) tex[idx] = t2 ? 3 : 2;
+      else if (d2 > 4.8 && d2 <= 6.2 && t2) tex[idx] = 1;
+      else if (innerSeam) tex[idx] = 1;
+      else tex[idx] = (x + y) % 6 === 0 ? 1 : 2;
     }
   }
   return tex;
@@ -386,37 +530,45 @@ function makeClockWall(): Uint8Array {
 
 function makeStormWall(): Uint8Array {
   const tex = makeBrickWall(193, false, false, false);
-  // Rain-streaked dark slate masonry with lightning rune crack
   for (let y = 0; y < TEX_SIZE; y++) {
     for (let x = 0; x < TEX_SIZE; x++) {
       const idx = y * TEX_SIZE + x;
-      if (hash2D(x, 0, 701) > 0.72 && (y + x * 3) % 5 === 0) tex[idx] = Math.min(3, tex[idx] + 1);
-      else if (tex[idx] === 2 && hash2D(x, y, 709) > 0.45) tex[idx] = 1;
+      const r = hash2D(x, y, 709);
+      if (tex[idx] === 2 && r > 0.42) tex[idx] = 1;
+      // Subtle diagonal rain sheen
+      if ((x * 2 + y) % 15 === 0 && r > 0.48 && y > 2 && y < 29) {
+        tex[idx] = Math.min(3, tex[idx] + 1);
+      }
     }
   }
+  // Carved storm rune crack
   const bolt: [number, number][] = [
     [16, 4], [15, 6], [14, 8], [15, 10], [17, 10], [16, 12], [15, 14], [14, 16], [16, 16], [15, 18], [14, 21],
   ];
   for (const [bx, by] of bolt) {
+    tex[by * TEX_SIZE + Math.max(0, bx - 1)] = 0;
     tex[by * TEX_SIZE + bx] = 3;
-    tex[Math.min(31, by + 1) * TEX_SIZE + bx] = 3;
+    tex[Math.min(31, by + 1) * TEX_SIZE + bx] = 2;
   }
   return tex;
 }
 
 function makeVoidWall(): Uint8Array {
   const tex = new Uint8Array(TEX_SIZE * TEX_SIZE);
-  // Fractured obsidian rift walls dotted with bright star shards
+  // Sculpted obsidian monoliths with gentle vertical rift glow & crisp star motes
   for (let y = 0; y < TEX_SIZE; y++) {
     for (let x = 0; x < TEX_SIZE; x++) {
       const idx = y * TEX_SIZE + x;
-      const seam = y % 8 === 0 || (x + Math.floor(y / 8) * 5) % 12 === 0;
+      const seam = y % 8 === 0 || (x + Math.floor(y / 8) * 6) % 12 === 0;
+      const bevel = y % 8 === 1;
       const r = hash2D(x, y, 911);
-      const rift = Math.abs(x - 16 + Math.sin(y * 0.35) * 4) < 1.2 && y > 4 && y < 28;
-      if (rift) tex[idx] = Math.floor(y / 2) % 2 === 0 ? 3 : 2;
-      else if (seam) tex[idx] = r > 0.78 ? 2 : 0;
-      else if (r > 0.965) tex[idx] = 3;
-      else tex[idx] = r > 0.65 ? 1 : 0;
+      const riftDist = Math.abs(x - 16 + Math.sin(y * 0.34) * 3.5);
+      if (riftDist < 0.9 && y > 3 && y < 28) tex[idx] = 3;
+      else if (riftDist < 2.1 && y > 3 && y < 28) tex[idx] = 2;
+      else if (seam) tex[idx] = 0;
+      else if (bevel) tex[idx] = r > 0.45 ? 2 : 1;
+      else if (r > 0.975) tex[idx] = 3;
+      else tex[idx] = r > 0.55 ? 1 : 0;
     }
   }
   return tex;
@@ -440,6 +592,113 @@ export const WALL_TEXTURES: Record<number, Uint8Array> = {
   [TileType.Clock]: makeClockWall(),
   [TileType.Storm]: makeStormWall(),
   [TileType.Void]: makeVoidWall(),
+};
+
+// ============================================================
+// 32x32 PROCEDURAL FLOOR & CEILING TEXTURES (calm mid-tones!)
+// ============================================================
+function makeFlagstoneFloor(seed: number, tone: 'moss' | 'bone' | 'cistern' | 'ash' | 'ossuary' | 'frost' | 'fungal' | 'clock' | 'storm' | 'void'): Uint8Array {
+  const tex = new Uint8Array(TEX_SIZE * TEX_SIZE);
+  for (let y = 0; y < TEX_SIZE; y++) {
+    for (let x = 0; x < TEX_SIZE; x++) {
+      const idx = y * TEX_SIZE + x;
+      const r = hash2D(x, y, seed);
+      const r2 = hash2D(x >> 1, y >> 1, seed + 37);
+      const row = Math.floor(y / 16);
+      const lx = (x + row * 8) % 16;
+      const ly = y % 16;
+      const seam = lx === 0 || ly === 0;
+      const bevel = lx === 1 || ly === 1;
+
+      let c = 1;
+      if (tone === 'ossuary') {
+        const checker = ((Math.floor(x / 16) + Math.floor(y / 16)) & 1) === 0;
+        c = seam ? 0 : checker ? (r2 > 0.72 ? 1 : 2) : (r2 > 0.8 ? 2 : 1);
+      } else if (tone === 'cistern') {
+        const ripple = Math.sin(x * 0.45 + y * 0.35);
+        c = seam ? 0 : ripple > 0.65 ? 2 : ripple < -0.55 ? 1 : 1;
+        if (!seam && r > 0.9) c = 2;
+      } else if (tone === 'frost') {
+        const glint = (x + y) % 14 === 0;
+        c = seam ? 1 : glint ? 3 : r2 > 0.4 ? 2 : 1;
+      } else if (tone === 'fungal') {
+        const cap = Math.hypot(x - 9, y - 9) < 2.3 || Math.hypot(x - 23, y - 22) < 2.0;
+        c = seam ? 0 : cap ? 2 : r2 > 0.78 ? 2 : 1;
+      } else if (tone === 'clock') {
+        const grate = x % 8 === 0 || y % 8 === 0;
+        const rivet = (x === 4 || x === 20) && (y === 4 || y === 20);
+        c = rivet ? 2 : grate ? 1 : r > 0.85 ? 0 : 1;
+      } else if (tone === 'storm') {
+        const wet = Math.sin(x * 0.5 + y * 0.25);
+        c = seam ? 0 : wet > 0.68 ? 2 : r2 > 0.6 ? 1 : 1;
+      } else if (tone === 'void') {
+        const grid = x === 0 || y === 0;
+        const star = r > 0.985;
+        c = grid ? 2 : star ? 3 : r2 > 0.6 ? 1 : 0;
+      } else if (tone === 'ash') {
+        const vein = (x === 0 || y === 0) && r2 > 0.45;
+        c = vein ? 2 : seam ? 0 : r2 > 0.68 ? 2 : 1;
+      } else if (tone === 'bone') {
+        c = seam ? 0 : bevel ? 2 : r2 > 0.7 ? 2 : 1;
+        if (x === 7 && y === 7) c = 0;
+      } else {
+        // moss flagstone: calm sage stones with tiny tuft specks
+        c = seam ? 0 : bevel ? 2 : r2 > 0.65 ? 2 : 1;
+        if (!seam && r > 0.94) c = 0;
+      }
+      tex[idx] = c;
+    }
+  }
+  return tex;
+}
+
+function makeCeilingTex(seed: number, bright = false, voidTheme = false): Uint8Array {
+  const tex = new Uint8Array(TEX_SIZE * TEX_SIZE);
+  for (let y = 0; y < TEX_SIZE; y++) {
+    for (let x = 0; x < TEX_SIZE; x++) {
+      const idx = y * TEX_SIZE + x;
+      const beam = x === 0 || y === 0 || x === 16 || y === 16;
+      const coffer = x > 3 && x < 13 && y > 3 && y < 13;
+      const coffer2 = x > 19 && x < 29 && y > 19 && y < 29;
+      const r2 = hash2D(x >> 1, y >> 1, seed);
+      if (voidTheme) {
+        tex[idx] = beam ? 1 : hash2D(x, y, seed + 9) > 0.985 ? 2 : 0;
+      } else if (beam) {
+        tex[idx] = 0;
+      } else if (coffer || coffer2) {
+        tex[idx] = bright ? (r2 > 0.4 ? 2 : 1) : r2 > 0.7 ? 1 : 0;
+      } else {
+        tex[idx] = bright ? 1 : r2 > 0.55 ? 1 : 0;
+      }
+    }
+  }
+  return tex;
+}
+
+export const FLOOR_TEXTURES: Record<string, Uint8Array> = {
+  moss: makeFlagstoneFloor(101, 'moss'),
+  bone: makeFlagstoneFloor(107, 'bone'),
+  cistern: makeFlagstoneFloor(113, 'cistern'),
+  ash: makeFlagstoneFloor(127, 'ash'),
+  ossuary: makeFlagstoneFloor(137, 'ossuary'),
+  frost: makeFlagstoneFloor(149, 'frost'),
+  fungal: makeFlagstoneFloor(151, 'fungal'),
+  clock: makeFlagstoneFloor(163, 'clock'),
+  storm: makeFlagstoneFloor(173, 'storm'),
+  void: makeFlagstoneFloor(181, 'void'),
+};
+
+export const CEIL_TEXTURES: Record<string, Uint8Array> = {
+  moss: makeCeilingTex(201),
+  bone: makeCeilingTex(211),
+  cistern: makeCeilingTex(223),
+  ash: makeCeilingTex(227),
+  ossuary: makeCeilingTex(233),
+  frost: makeCeilingTex(239, true),
+  fungal: makeCeilingTex(241),
+  clock: makeCeilingTex(251),
+  storm: makeCeilingTex(257),
+  void: makeCeilingTex(263, false, true),
 };
 
 // ============================================================

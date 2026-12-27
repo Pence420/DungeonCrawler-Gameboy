@@ -1,7 +1,8 @@
 import { isTileBlockingRay } from './dungeon';
 import { drawOutlinedText, drawPixelText } from './font';
-import { SPRITES, Sprite, WALL_TEXTURES, blitSprite } from './textures';
+import { CEIL_TEXTURES, FLOOR_TEXTURES, SPRITES, Sprite, WALL_TEXTURES, blitSprite } from './textures';
 import {
+  ARMOR_META,
   BiomeId,
   DifficultyId,
   EncounterState,
@@ -16,6 +17,7 @@ import {
   HeroClassId,
   MUTATORS,
   MutatorId,
+  OFFHAND_META,
   PALETTES,
   PaletteId,
   Particle,
@@ -30,6 +32,7 @@ import {
   TileType,
   UpgradeChoice,
   VIEW_H,
+  WEAPON_META,
   getEffectiveSpellMpCost,
 } from './types';
 
@@ -48,7 +51,14 @@ function shadeWithDither(rawShade: number, light: number, sx: number, sy: number
   const scaled = rawShade * light;
   const base = Math.floor(scaled);
   const frac = scaled - base;
-  const out = frac > bayer(sx, sy) ? base + 1 : base;
+  // Softened dither band prevents harsh pixel-crawl shimmer during movement
+  let out = base;
+  if (frac > 0.72) {
+    out = base + 1;
+  } else if (frac > 0.28) {
+    const norm = (frac - 0.28) / 0.44;
+    out = norm > bayer(sx, sy) ? base + 1 : base;
+  }
   return out < 0 ? 0 : out > 3 ? 3 : out;
 }
 
@@ -94,6 +104,7 @@ export interface RenderState {
 }
 
 export class GameBoyRenderer {
+  private w = SCREEN_W;
   private fb = new Uint8Array(SCREEN_W * SCREEN_H);
   private zBuffer = new Float32Array(SCREEN_W);
   private imgData: ImageData | null = null;
@@ -101,9 +112,20 @@ export class GameBoyRenderer {
   private ghostReady = false;
   private lightGrid = new Float32Array(25 * 25);
 
+  public setWidth(width: number): void {
+    const nextW = Math.max(SCREEN_W, Math.min(288, Math.round(width / 2) * 2));
+    if (nextW === this.w) return;
+    this.w = nextW;
+    this.fb = new Uint8Array(this.w * SCREEN_H);
+    this.zBuffer = new Float32Array(this.w);
+    this.ghostBuf = new Float32Array(this.w * SCREEN_H * 3);
+    this.imgData = null;
+    this.ghostReady = false;
+  }
+
   private ensureImageData(ctx: CanvasRenderingContext2D): ImageData {
-    if (!this.imgData) {
-      this.imgData = ctx.createImageData(SCREEN_W, SCREEN_H);
+    if (!this.imgData || this.imgData.width !== this.w) {
+      this.imgData = ctx.createImageData(this.w, SCREEN_H);
     }
     return this.imgData;
   }
@@ -111,18 +133,18 @@ export class GameBoyRenderer {
   private putPixel(x: number, y: number, c: number): void {
     const ix = Math.floor(x);
     const iy = Math.floor(y);
-    if (ix >= 0 && ix < SCREEN_W && iy >= 0 && iy < SCREEN_H) {
-      this.fb[iy * SCREEN_W + ix] = c & 3;
+    if (ix >= 0 && ix < this.w && iy >= 0 && iy < SCREEN_H) {
+      this.fb[iy * this.w + ix] = c & 3;
     }
   }
 
   private fillRect(x: number, y: number, w: number, h: number, c: number): void {
     const x0 = Math.max(0, Math.floor(x));
     const y0 = Math.max(0, Math.floor(y));
-    const x1 = Math.min(SCREEN_W, Math.floor(x + w));
+    const x1 = Math.min(this.w, Math.floor(x + w));
     const y1 = Math.min(SCREEN_H, Math.floor(y + h));
     for (let py = y0; py < y1; py++) {
-      const row = py * SCREEN_W;
+      const row = py * this.w;
       for (let px = x0; px < x1; px++) {
         this.fb[row + px] = c & 3;
       }
@@ -132,10 +154,10 @@ export class GameBoyRenderer {
   private ditherRect(x: number, y: number, w: number, h: number, c: number, density: number): void {
     const x0 = Math.max(0, Math.floor(x));
     const y0 = Math.max(0, Math.floor(y));
-    const x1 = Math.min(SCREEN_W, Math.floor(x + w));
+    const x1 = Math.min(this.w, Math.floor(x + w));
     const y1 = Math.min(SCREEN_H, Math.floor(y + h));
     for (let py = y0; py < y1; py++) {
-      const row = py * SCREEN_W;
+      const row = py * this.w;
       for (let px = x0; px < x1; px++) {
         if (bayer(px, py) < density) {
           this.fb[row + px] = c & 3;
@@ -263,23 +285,25 @@ export class GameBoyRenderer {
     // 3. Ambient biome atmosphere particles
     this.renderBiomeAtmosphere(floor.biome, time, viewH);
 
+    const ox = Math.floor((this.w - SCREEN_W) / 2);
+
     // 4. Active combat/spell particles
     for (const pt of st.particles) {
       if (pt.y < viewH) {
-        this.fillRect(pt.x + st.shakeX, pt.y + st.shakeY, pt.size, pt.size, pt.color);
+        this.fillRect(pt.x + ox + st.shakeX, pt.y + st.shakeY, pt.size, pt.size, pt.color);
       }
     }
 
     // 5. Lightning bolt flash
     if (st.lightningFlash > 0 && !isBackdropMode) {
-      const boltX = Math.floor(SCREEN_W / 2 + Math.sin(time * 40) * 6);
+      const boltX = Math.floor(this.w / 2 + Math.sin(time * 40) * 6);
       for (let y = 0; y < VIEW_H - 20; y += 6) {
         const j = Math.floor(Math.sin(y * 0.4 + time * 55) * 5);
         this.fillRect(boltX + j, y, 2, 7, 3);
       }
     }
 
-    // 6. Unique First-person weapon/shield viewmodel + recoil
+    // 6. Unique First-person weapon/shield viewmodel + recoil + charge bar
     if (!isBackdropMode) {
       this.renderWeaponViewmodel(player, time, st.shakeX, st.shakeY);
     }
@@ -300,32 +324,32 @@ export class GameBoyRenderer {
     // 9. Contextual prompt
     if (st.mode === 'PLAYING' && st.prompt) {
       const pw = st.prompt.length * 4 + 8;
-      const px = Math.floor(SCREEN_W / 2 - pw / 2);
+      const px = Math.floor(this.w / 2 - pw / 2);
       const py = VIEW_H - 13;
       this.fillRect(px, py, pw, 9, 0);
       this.fillRect(px, py, pw, 1, 2);
       this.fillRect(px, py + 8, pw, 1, 2);
-      drawPixelText(this.fb, SCREEN_W, SCREEN_H, st.prompt, SCREEN_W / 2, py + 2, 3, 1, undefined, 'center');
+      drawPixelText(this.fb, this.w, SCREEN_H, st.prompt, this.w / 2, py + 2, 3, 1, undefined, 'center');
     }
 
     // 10. Floating combat text
     if (st.mode === 'PLAYING') {
       for (const ft of st.floatingTexts) {
-        drawOutlinedText(this.fb, SCREEN_W, SCREEN_H, ft.text, ft.x, ft.y, ft.color, 0, 1, 'center');
+        drawOutlinedText(this.fb, this.w, SCREEN_H, ft.text, ft.x + ox, ft.y, ft.color, 0, 1, 'center');
       }
     }
 
     // 11. Flashes (hurt/heal/spell)
     if (st.screenFlash > 0) {
-      this.ditherRect(0, 0, SCREEN_W, viewH, st.screenFlashShade, Math.min(0.85, st.screenFlash));
+      this.ditherRect(0, 0, this.w, viewH, st.screenFlashShade, Math.min(0.85, st.screenFlash));
     } else if (player.hurtFlash > 0 && st.mode === 'PLAYING') {
       const f = Math.min(0.65, player.hurtFlash * 1.4);
-      this.ditherRect(0, 0, SCREEN_W, 8, 0, f);
-      this.ditherRect(0, viewH - 8, SCREEN_W, 8, 0, f);
+      this.ditherRect(0, 0, this.w, 8, 0, f);
+      this.ditherRect(0, viewH - 8, this.w, 8, 0, f);
       this.ditherRect(0, 0, 10, viewH, 0, f);
-      this.ditherRect(SCREEN_W - 10, 0, 10, viewH, 0, f);
+      this.ditherRect(this.w - 10, 0, 10, viewH, 0, f);
     } else if (player.healFlash > 0 && st.mode === 'PLAYING') {
-      this.ditherRect(0, 0, SCREEN_W, viewH, 3, Math.min(0.42, player.healFlash));
+      this.ditherRect(0, 0, this.w, viewH, 3, Math.min(0.42, player.healFlash));
     }
 
     // 12. Bottom 32px Game Boy HUD
@@ -346,20 +370,20 @@ export class GameBoyRenderer {
 
     // 14. Achievement unlock toast
     if (st.toastText && st.toastTimer > 0) {
-      const tw = Math.min(SCREEN_W - 12, st.toastText.length * 4 + 14);
-      const tx = Math.floor((SCREEN_W - tw) / 2);
+      const tw = Math.min(this.w - 12, st.toastText.length * 4 + 14);
+      const tx = Math.floor((this.w - tw) / 2);
       const topY = st.mode === 'PLAYING' ? 12 : 3;
       const slide = st.toastTimer > 2.4 ? Math.floor((2.7 - st.toastTimer) * 40 - 12) : topY;
       const ry = Math.min(topY, slide);
       this.drawBox(tx, ry, tw, 11, 0, 3, 2);
-      drawPixelText(this.fb, SCREEN_W, SCREEN_H, st.toastText, SCREEN_W / 2, ry + 3, 3, 1, undefined, 'center');
+      drawPixelText(this.fb, this.w, SCREEN_H, st.toastText, this.w / 2, ry + 3, 3, 1, undefined, 'center');
     }
 
     // 15. Transition wipe
     if (st.transitionAlpha > 0.01) {
-      this.ditherRect(0, 0, SCREEN_W, SCREEN_H, 0, st.transitionAlpha);
+      this.ditherRect(0, 0, this.w, SCREEN_H, 0, st.transitionAlpha);
       if (st.transitionAlpha > 0.65 && st.transitionLabel) {
-        drawOutlinedText(this.fb, SCREEN_W, SCREEN_H, st.transitionLabel, SCREEN_W / 2, SCREEN_H / 2 - 4, 3, 0, 1, 'center');
+        drawOutlinedText(this.fb, this.w, SCREEN_H, st.transitionLabel, this.w / 2, SCREEN_H / 2 - 4, 3, 0, 1, 'center');
       }
     }
 
@@ -370,10 +394,11 @@ export class GameBoyRenderer {
     const pal = PALETTES[paletteId].colors;
     const img = this.ensureImageData(ctx);
     const out = img.data;
+    const total = this.w * SCREEN_H;
     if (ghosting) {
       const keep = this.ghostReady ? 0.34 : 0;
       const fresh = 1 - keep;
-      for (let i = 0; i < SCREEN_W * SCREEN_H; i++) {
+      for (let i = 0; i < total; i++) {
         const rgb = pal[this.fb[i] & 3];
         const g = i * 3;
         const r = this.ghostBuf[g] * keep + rgb[0] * fresh;
@@ -391,7 +416,7 @@ export class GameBoyRenderer {
       this.ghostReady = true;
     } else {
       this.ghostReady = false;
-      for (let i = 0; i < SCREEN_W * SCREEN_H; i++) {
+      for (let i = 0; i < total; i++) {
         const rgb = pal[this.fb[i] & 3];
         const o = i << 2;
         out[o] = rgb[0];
@@ -405,31 +430,31 @@ export class GameBoyRenderer {
 
   /** Classic authentic Game Boy cartridge drop-down boot logo! */
   private renderBootScreen(st: RenderState): void {
-    this.fillRect(0, 0, SCREEN_W, SCREEN_H, 3);
+    this.fillRect(0, 0, this.w, SCREEN_H, 3);
     const t = st.bootTime;
     const progress = Math.min(1, t / 0.85);
     const y = Math.floor(-24 + progress * (SCREEN_H / 2 + 16));
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, 'MOSSCRYPT', SCREEN_W / 2, y, 0, 2, undefined, 'center');
+    drawPixelText(this.fb, this.w, SCREEN_H, 'MOSSCRYPT', this.w / 2, y, 0, 2, undefined, 'center');
 
     // Crisp sparkle glint after landing
     if (t > 0.85 && t < 1.35) {
-      const gx = 32 + Math.floor(((t - 0.85) / 0.5) * 96);
+      const gx = Math.floor(this.w / 2 - 48 + ((t - 0.85) / 0.5) * 96);
       this.fillRect(gx, y - 2, 3, 18, 2);
       this.fillRect(gx + 1, y - 2, 1, 18, 3);
     }
     if (t > 0.9) {
-      drawPixelText(this.fb, SCREEN_W, SCREEN_H, 'DX CARTRIDGE', SCREEN_W / 2, y + 16, 1, 1, undefined, 'center');
+      drawPixelText(this.fb, this.w, SCREEN_H, 'DX CARTRIDGE', this.w / 2, y + 16, 1, 1, undefined, 'center');
     }
   }
 
   /** Scrolling N · E · S · W compass strip at top of 3D view + Wayfinder stairs dot */
   private renderCompassBar(floor: FloorData, player: PlayerState, time: number): void {
     const barW = 84;
-    const bx = Math.floor((SCREEN_W - barW) / 2);
+    const bx = Math.floor((this.w - barW) / 2);
     this.fillRect(bx, 0, barW, 9, 0);
     this.fillRect(bx, 9, barW, 1, 1);
     // center caret
-    this.putPixel(SCREEN_W / 2, 0, 3);
+    this.putPixel(this.w / 2, 0, 3);
 
     const cardinals: { label: string; angle: number }[] = [
       { label: 'N', angle: -Math.PI / 2 },
@@ -444,8 +469,8 @@ export class GameBoyRenderer {
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
       if (Math.abs(diff) > halfFov) continue;
-      const sx = Math.floor(SCREEN_W / 2 + (diff / halfFov) * (barW / 2 - 4));
-      drawPixelText(this.fb, SCREEN_W, SCREEN_H, c.label, sx, 2, c.label === 'N' ? 3 : 2, 1, undefined, 'center');
+      const sx = Math.floor(this.w / 2 + (diff / halfFov) * (barW / 2 - 4));
+      drawPixelText(this.fb, this.w, SCREEN_H, c.label, sx, 2, c.label === 'N' ? 3 : 2, 1, undefined, 'center');
     }
 
     // Wayfinder relic OR boss slain beacon shows Exit Stairs marker on compass!
@@ -456,7 +481,7 @@ export class GameBoyRenderer {
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
       const clamped = Math.max(-halfFov, Math.min(halfFov, diff));
-      const mx = Math.floor(SCREEN_W / 2 + (clamped / halfFov) * (barW / 2 - 5));
+      const mx = Math.floor(this.w / 2 + (clamped / halfFov) * (barW / 2 - 5));
       if (Math.floor(time * 4) % 2 === 0 || Math.abs(diff) < 0.35) {
         this.fillRect(mx - 1, 7, 2, 2, 3);
       }
@@ -466,7 +491,7 @@ export class GameBoyRenderer {
   /** Toggleable crisp corner minimap inside the 3D view */
   private renderCornerMinimap(floor: FloorData, player: PlayerState, time: number): void {
     const size = 34;
-    const x0 = SCREEN_W - size - 2;
+    const x0 = this.w - size - 2;
     const y0 = 2;
     this.fillRect(x0, y0, size, size, 0);
     this.fillRect(x0, y0, size, 1, 2);
@@ -508,44 +533,45 @@ export class GameBoyRenderer {
   }
 
   private renderBiomeAtmosphere(biome: BiomeId, time: number, viewH: number): void {
-    const count = biome === 'storm' || biome === 'frost' ? 14 : 9;
+    const w = this.w;
+    const count = Math.round((biome === 'storm' || biome === 'frost' ? 14 : 9) * (w / SCREEN_W));
     for (let i = 0; i < count; i++) {
       const seed = i * 37.1;
       if (biome === 'cistern') {
-        const x = (i * 23 + Math.floor(time * 2)) % SCREEN_W;
+        const x = (i * 23 + Math.floor(time * 2)) % w;
         const y = Math.floor((time * 48 + seed * 3) % viewH);
         this.putPixel(x, y, 3);
         this.putPixel(x, Math.max(0, y - 1), 2);
       } else if (biome === 'frost') {
-        const x = Math.floor((i * 19 + Math.sin(time * 1.4 + seed) * 10 + time * 5 + SCREEN_W) % SCREEN_W);
+        const x = Math.floor((i * 19 + Math.sin(time * 1.4 + seed) * 10 + time * 5 + w) % w);
         const y = Math.floor((time * 18 + seed * 5) % viewH);
         this.putPixel(x, y, 3);
         if (i % 3 === 0) this.putPixel(x + 1, y, 2);
       } else if (biome === 'storm') {
-        const x = Math.floor((i * 17 + SCREEN_W * 2 - time * 38) % SCREEN_W);
+        const x = Math.floor((i * 17 + w * 2 - time * 38) % w);
         const y = Math.floor((time * 92 + seed * 4) % viewH);
         this.putPixel(x, y, 3);
-        this.putPixel(Math.min(SCREEN_W - 1, x + 1), Math.max(0, y - 2), 2);
-        this.putPixel(Math.min(SCREEN_W - 1, x + 2), Math.max(0, y - 4), 1);
+        this.putPixel(Math.min(w - 1, x + 1), Math.max(0, y - 2), 2);
+        this.putPixel(Math.min(w - 1, x + 2), Math.max(0, y - 4), 1);
       } else if (biome === 'fungal') {
-        const x = Math.floor((i * 23 + Math.sin(time * 0.9 + seed) * 12 + SCREEN_W) % SCREEN_W);
+        const x = Math.floor((i * 23 + Math.sin(time * 0.9 + seed) * 12 + w) % w);
         const y = Math.floor((viewH - ((time * 9 + seed * 3) % viewH)) % viewH);
         if (Math.floor(time * 3 + i) % 4 !== 0) this.putPixel(x, y, i % 2 === 0 ? 3 : 2);
       } else if (biome === 'clock') {
-        const x = Math.floor((i * 21 + Math.sin(time * 2.8 + seed) * 6 + SCREEN_W) % SCREEN_W);
+        const x = Math.floor((i * 21 + Math.sin(time * 2.8 + seed) * 6 + w) % w);
         const y = Math.floor(viewH - ((time * 26 + seed * 5) % viewH));
         this.putPixel(x, y, i % 3 === 0 ? 3 : 2);
       } else if (biome === 'void') {
-        const x = Math.floor((i * 19 + Math.cos(time * 1.1 + seed) * 14 + SCREEN_W) % SCREEN_W);
+        const x = Math.floor((i * 19 + Math.cos(time * 1.1 + seed) * 14 + w) % w);
         const y = Math.floor(viewH - ((time * 14 + seed * 4) % viewH));
         this.putPixel(x, y, 3);
         if (Math.floor(time * 6 + i) % 3 === 0) this.putPixel(x, Math.min(viewH - 1, y + 1), 2);
       } else if (biome === 'ash') {
-        const x = Math.floor((i * 21 + Math.sin(time * 1.8 + seed) * 14 + SCREEN_W) % SCREEN_W);
+        const x = Math.floor((i * 21 + Math.sin(time * 1.8 + seed) * 14 + w) % w);
         const y = Math.floor(viewH - ((time * 22 + seed * 4) % viewH));
         this.putPixel(x, y, i % 2 === 0 ? 3 : 2);
       } else if (biome === 'moss' || biome === 'ossuary') {
-        const x = Math.floor((i * 23 + time * 4 + Math.sin(time + seed) * 8) % SCREEN_W);
+        const x = Math.floor((i * 23 + time * 4 + Math.sin(time + seed) * 8) % w);
         const y = Math.floor((i * 17 + Math.cos(time * 0.8 + seed) * 12 + viewH) % viewH);
         if (Math.floor(time * 2 + i) % 3 !== 0) this.putPixel(x, y, 2);
       }
@@ -565,7 +591,7 @@ export class GameBoyRenderer {
   ): void {
     const dirX = Math.cos(camAngle);
     const dirY = Math.sin(camAngle);
-    const fovScale = 0.72;
+    const fovScale = 0.72 * (this.w / SCREEN_W);
     const planeX = -dirY * fovScale;
     const planeY = dirX * fovScale;
 
@@ -580,23 +606,27 @@ export class GameBoyRenderer {
       const isFloor = y >= horizon;
       const p = isFloor ? y - horizon : horizon - y;
       if (p === 0) {
-        for (let x = 0; x < SCREEN_W; x++) this.fb[y * SCREEN_W + x] = 0;
+        for (let x = 0; x < this.w; x++) this.fb[y * this.w + x] = 0;
         continue;
       }
       const rowDistance = posZ / p;
-      const stepX = (rowDistance * (rayDirX1 - rayDirX0)) / SCREEN_W;
-      const stepY = (rowDistance * (rayDirY1 - rayDirY0)) / SCREEN_W;
+      const stepX = (rowDistance * (rayDirX1 - rayDirX0)) / this.w;
+      const stepY = (rowDistance * (rayDirY1 - rayDirY0)) / this.w;
       let fx = camX + rowDistance * rayDirX0;
       let fy = camY + rowDistance * rayDirY0;
 
-      const baseDistLight = Math.max(0.05, Math.min(1, 1.15 - rowDistance * 0.21)) * lightBias;
-      const rowOffset = y * SCREEN_W;
+      const baseDistLight = Math.max(0.08, Math.min(0.96, 1.08 - rowDistance * 0.19)) * lightBias;
+      const rowOffset = y * this.w;
+      const floorTex = FLOOR_TEXTURES[biome] ?? FLOOR_TEXTURES.moss;
+      const ceilTex = CEIL_TEXTURES[biome] ?? CEIL_TEXTURES.moss;
+      const ceilBias = biome === 'frost' ? 1.06 : biome === 'void' ? 0.78 : biome === 'ash' ? 0.92 : 0.96;
 
-      for (let x = 0; x < SCREEN_W; x++) {
+      for (let x = 0; x < this.w; x++) {
         const tx = Math.floor(fx);
         const ty = Math.floor(fy);
-        const u = ((fx - tx) * 16) | 0;
-        const v = ((fy - ty) * 16) | 0;
+        const tu = ((fx - tx) * TEX_SIZE) & (TEX_SIZE - 1);
+        const tv = ((fy - ty) * TEX_SIZE) & (TEX_SIZE - 1);
+        const tIdx = (tv << 5) | tu;
 
         let raw = 1;
         if (isFloor) {
@@ -605,56 +635,46 @@ export class GameBoyRenderer {
               ? floor.tiles[ty][tx]
               : TileType.Brick;
           if (tile === TileType.Trap) {
+            const u = tu >> 1;
+            const v = tv >> 1;
             const key = `${tx},${ty}`;
             const cycle = ((floor.trapTimers[key] ?? 0) + time) % 2.4;
             const armed = cycle > 1.45;
             const warning = cycle > 1.0 && !armed;
             const spikeSpot = (u === 3 || u === 12) && (v === 3 || v === 12);
             const inner = u >= 2 && u <= 13 && v >= 2 && v <= 13;
-            const rattle = warning && Math.floor(time * 16) % 2 === 0;
+            const rattle = warning && Math.floor(time * 12) % 2 === 0;
             raw = spikeSpot
-              ? armed ? 3.2 : rattle ? 2.3 : 0.4
+              ? armed ? 2.9 : rattle ? 2.0 : 0.5
               : inner
-                ? armed ? 1.2 : warning ? 0.7 : 0.2
-                : 2;
-          } else if (biome === 'cistern') {
-            const ripple = Math.sin((fx + fy) * 5.2 + time * 3.8);
-            raw = u === 0 || v === 0 ? 0.5 : ripple > 0.68 ? 2.6 : ripple < -0.5 ? 0.8 : 1.45;
-          } else if (biome === 'frost') {
-            const glint = Math.sin((fx - fy) * 4.5 + time * 1.8);
-            raw = u === 0 || v === 0 ? 1.0 : glint > 0.72 ? 3.1 : 2.1;
-          } else if (biome === 'fungal') {
-            const spot = ((u + tx * 5) & 7) === 2 && ((v + ty * 3) & 7) === 3;
-            raw = u === 0 || v === 0 ? 0.2 : spot ? 2.9 : 1.0;
-          } else if (biome === 'clock') {
-            const grate = (u % 4 === 0 || v % 4 === 0);
-            raw = u === 0 || v === 0 ? 0.2 : grate ? 2.2 : 0.75;
-          } else if (biome === 'storm') {
-            const wet = Math.sin((fx * 6 + fy * 4) + time * 5.0);
-            raw = u === 0 || v === 0 ? 0.3 : wet > 0.75 ? 2.4 : 1.1;
-          } else if (biome === 'void') {
-            const grid = u === 0 || v === 0;
-            const star = ((tx * 17 + ty * 31 + u * 3 + v * 7) & 63) === 0;
-            raw = grid ? 2.5 : star ? 3.1 : 0.35;
-          } else if (biome === 'ash') {
-            const magma = (u === 0 || v === 0) && Math.sin(time * 2.5 + tx + ty) > -0.25;
-            raw = magma ? 3.0 : u === 0 || v === 0 ? 0.4 : 1.05;
-          } else if (biome === 'ossuary') {
-            const check = ((tx + ty) & 1) === 0;
-            raw = u === 0 || v === 0 ? 0 : check ? 2.1 : 0.85;
+                ? armed ? 1.15 : warning ? 0.8 : 0.35
+                : 1.85;
           } else {
-            const seam = u === 0 || v === 0 || (u === 8 && v < 8) || (v === 8 && u >= 8);
-            const speck = ((u * 13 + v * 7 + tx * 3 + ty * 5) & 15) === 0;
-            raw = seam ? 0 : speck ? 2 : 1.35;
+            raw = floorTex[tIdx];
+            if (biome === 'cistern') {
+              const ripple = Math.sin((fx + fy) * 4.2 + time * 2.8);
+              if (ripple > 0.72) raw = Math.min(2.6, raw + 0.48);
+              else if (ripple < -0.65) raw = Math.max(0.35, raw - 0.28);
+            } else if (biome === 'frost') {
+              const glint = Math.sin((fx - fy) * 3.8 + time * 1.4);
+              if (glint > 0.78 && raw >= 2) raw = 2.75;
+            } else if (biome === 'fungal') {
+              if (raw >= 2 && Math.sin(time * 2.2 + tx * 2.1 + ty * 1.7) > 0.45) raw = 2.65;
+            } else if (biome === 'storm') {
+              const wet = Math.sin(fx * 5 + fy * 3.5 + time * 3.8);
+              if (wet > 0.78) raw = Math.min(2.55, raw + 0.42);
+            } else if (biome === 'void') {
+              if (raw >= 2 && Math.sin(time * 2.0 + tx + ty) > 0.35) raw = 2.65;
+            } else if (biome === 'ash') {
+              if (raw === 0 && Math.sin(time * 2.2 + tx + ty) > -0.15) raw = 2.15;
+            }
           }
         } else {
-          const beam = u === 0 || v === 0;
-          const rib = ((u + v) & 7) === 0;
-          raw = beam ? 0 : rib ? 0.55 : biome === 'ash' ? 0.75 : biome === 'frost' ? 1.4 : biome === 'void' ? 0.3 : 0.9;
+          raw = ceilTex[tIdx] * ceilBias;
         }
 
         const torch = this.sampleTorchLight(floor, fx, fy);
-        const light = Math.min(1.12, baseDistLight + torch * 0.58);
+        const light = Math.min(1.04, baseDistLight + torch * 0.48);
         this.fb[rowOffset + x] = shadeWithDither(raw, light, x, y);
         fx += stepX;
         fy += stepY;
@@ -662,8 +682,8 @@ export class GameBoyRenderer {
     }
 
     const sxShift = Math.round(shakeX);
-    for (let x = 0; x < SCREEN_W; x++) {
-      const cameraX = (2 * x) / SCREEN_W - 1;
+    for (let x = 0; x < this.w; x++) {
+      const cameraX = (2 * x) / this.w - 1;
       const rayDirX = dirX + planeX * cameraX;
       const rayDirY = dirY + planeY * cameraX;
 
@@ -714,13 +734,14 @@ export class GameBoyRenderer {
       this.zBuffer[x] = perpDist;
 
       const screenX = x + sxShift;
-      if (screenX < 0 || screenX >= SCREEN_W) continue;
+      if (screenX < 0 || screenX >= this.w) continue;
 
       const tile =
         mapX >= 0 && mapY >= 0 && mapX < floor.width && mapY < floor.height
           ? floor.tiles[mapY][mapX]
           : TileType.Brick;
       const tex = WALL_TEXTURES[tile] ?? WALL_TEXTURES[TileType.Brick];
+      const crackLevel = tile === TileType.Secret ? (floor.wallCracks?.[`${mapX},${mapY}`] ?? 0) : 0;
 
       const lineHeight = Math.floor(viewH / perpDist);
       const drawStart = Math.max(0, Math.floor(horizon - lineHeight / 2));
@@ -742,12 +763,13 @@ export class GameBoyRenderer {
       const hitX = camX + perpDist * rayDirX;
       const hitY = camY + perpDist * rayDirY;
       const torchBoost = this.sampleTorchLight(floor, hitX - rayDirX * 0.25, hitY - rayDirY * 0.25);
-      const sideFactor = side === 1 ? 0.72 : 1.0;
-      const distLight = Math.max(0.11, 1.18 - perpDist * 0.165) * lightBias;
+      const sideFactor = side === 1 ? 0.78 : 1.0;
+      const distLight = Math.max(0.14, 1.08 - perpDist * 0.15) * lightBias;
       let specialBoost = 0;
-      if (tile === TileType.Stairs) specialBoost = 0.26 + Math.sin(time * 4.5) * 0.12;
-      else if (tile === TileType.LockedDoor || tile === TileType.Gate) specialBoost = 0.1 + Math.sin(time * 3.2) * 0.04;
-      const light = Math.min(1.18, (distLight + torchBoost * 0.65 + specialBoost) * sideFactor);
+      if (tile === TileType.Stairs) specialBoost = 0.22 + Math.sin(time * 3.8) * 0.08;
+      else if (tile === TileType.LockedDoor || tile === TileType.Gate) specialBoost = 0.08 + Math.sin(time * 2.8) * 0.03;
+      else if (tile === TileType.Secret) specialBoost = 0.06 + crackLevel * 0.08;
+      const light = Math.min(1.08, (distLight + torchBoost * 0.56 + specialBoost) * sideFactor);
 
       const step = TEX_SIZE / Math.max(1, lineHeight);
       let texPos = (drawStart - (horizon - lineHeight / 2)) * step + doorLift * TEX_SIZE;
@@ -757,12 +779,25 @@ export class GameBoyRenderer {
         texPos += step;
         if (texY >= TEX_SIZE) {
           // Dark doorway gap revealed beneath sliding door!
-          this.fb[y * SCREEN_W + screenX] = 0;
+          this.fb[y * this.w + screenX] = 0;
           continue;
         }
         const safeY = Math.max(0, Math.min(TEX_SIZE - 1, texY));
-        const raw = tex[safeY * TEX_SIZE + texX];
-        this.fb[y * SCREEN_W + screenX] = shadeWithDither(raw, light, screenX, y);
+        let raw = tex[safeY * TEX_SIZE + texX];
+        if (crackLevel > 0) {
+          // Progressive chipped fracture lines hinting wall is close to shattering!
+          const diag1 = Math.abs(texX - safeY) <= (crackLevel >= 2 ? 1 : 0);
+          const diag2 = crackLevel >= 2 && Math.abs(TEX_SIZE - 1 - texX - safeY) <= 1;
+          if ((diag1 && safeY > 4 && safeY < 27) || (diag2 && safeY > 6 && safeY < 25)) {
+            raw = 0;
+          } else if (crackLevel >= 2 && Math.abs(texX - 15) <= 2 && Math.abs(safeY - 16) <= 2) {
+            raw = Math.floor(time * 8) % 2 === 0 ? 3 : 0;
+          }
+        }
+        let shade = shadeWithDither(raw, light, screenX, y);
+        // Subtle grounded contact shadow where walls meet floor
+        if (y === drawEnd && perpDist < 5.5 && shade > 0) shade -= 1;
+        this.fb[y * this.w + screenX] = shade;
       }
     }
   }
@@ -778,7 +813,7 @@ export class GameBoyRenderer {
   ): void {
     const dirX = Math.cos(camAngle);
     const dirY = Math.sin(camAngle);
-    const fovScale = 0.72;
+    const fovScale = 0.72 * (this.w / SCREEN_W);
     const planeX = -dirY * fovScale;
     const planeY = dirX * fovScale;
     const invDet = 1.0 / (planeX * dirY - dirX * planeY);
@@ -866,7 +901,7 @@ export class GameBoyRenderer {
         case 'banner':
           sprite = SPRITES.banner; scale = 0.76; vOffset = -0.05; break;
         case 'crystal':
-          sprite = SPRITES.crystal; scale = 0.62; vOffset = 0.16 + Math.sin(time * 3 + (p.bobOffset ?? 0)) * 0.03; emissive = true; break;
+          sprite = SPRITES.crystal; scale = 0.62; vOffset = 0.21 + Math.sin(time * 3 + (p.bobOffset ?? 0)) * 0.015; emissive = true; break;
         case 'chain':
           sprite = SPRITES.chain; scale = 0.66; vOffset = -0.24; break;
         case 'bones':
@@ -968,7 +1003,7 @@ export class GameBoyRenderer {
       const transformY = invDet * (-planeY * sx + planeX * sy);
       if (transformY <= 0.14) continue;
 
-      const spriteScreenX = Math.floor((SCREEN_W / 2) * (1 + transformX / transformY)) + sxShift;
+      const spriteScreenX = Math.floor((this.w / 2) * (1 + transformX / transformY)) + sxShift;
       const baseH = Math.abs(Math.floor(viewH / transformY));
       const drawH = Math.max(2, Math.floor(baseH * item.scale));
       const aspect = item.sprite.w / item.sprite.h;
@@ -983,7 +1018,7 @@ export class GameBoyRenderer {
       const drawStartY = Math.max(0, y0);
       const drawEndY = Math.min(viewH - 1, y1);
       const drawStartX = Math.max(0, x0);
-      const drawEndX = Math.min(SCREEN_W - 1, x1);
+      const drawEndX = Math.min(this.w - 1, x1);
 
       const torch = this.sampleTorchLight(floor, item.x, item.y);
       const light = item.emissive
@@ -993,7 +1028,7 @@ export class GameBoyRenderer {
       let drewAny = false;
       for (let stripe = drawStartX; stripe < drawEndX; stripe++) {
         const zbIdx = stripe - sxShift;
-        if (zbIdx < 0 || zbIdx >= SCREEN_W) continue;
+        if (zbIdx < 0 || zbIdx >= this.w) continue;
         if (transformY >= this.zBuffer[zbIdx]) continue;
         drewAny = true;
         let texX = Math.floor(((stripe - x0) * item.sprite.w) / drawW);
@@ -1004,7 +1039,7 @@ export class GameBoyRenderer {
           const v = item.sprite.data[texY * item.sprite.w + texX];
           if (v < 0) continue;
           const col = item.flash ? 3 : shadeWithDither(v, light, stripe, py);
-          this.fb[py * SCREEN_W + stripe] = col;
+          this.fb[py * this.w + stripe] = col;
         }
       }
 
@@ -1024,15 +1059,15 @@ export class GameBoyRenderer {
                 : item.telegraphKind === 'volley'
                   ? '! SHOT'
                   : '!';
-        drawOutlinedText(this.fb, SCREEN_W, SCREEN_H, tLabel, spriteScreenX, statusY, blink ? 3 : 2, 0, 1, 'center');
+        drawOutlinedText(this.fb, this.w, SCREEN_H, tLabel, spriteScreenX, statusY, blink ? 3 : 2, 0, 1, 'center');
       } else if (item.frozen && y0 > 12 && transformY < 6) {
-        drawOutlinedText(this.fb, SCREEN_W, SCREEN_H, 'ICE', spriteScreenX, statusY, 3, 0, 1, 'center');
+        drawOutlinedText(this.fb, this.w, SCREEN_H, 'ICE', spriteScreenX, statusY, 3, 0, 1, 'center');
       } else if (item.burning && y0 > 12 && transformY < 6) {
-        drawOutlinedText(this.fb, SCREEN_W, SCREEN_H, 'BRN', spriteScreenX, statusY, Math.floor(time * 10) % 2 === 0 ? 3 : 2, 0, 1, 'center');
+        drawOutlinedText(this.fb, this.w, SCREEN_H, 'BRN', spriteScreenX, statusY, Math.floor(time * 10) % 2 === 0 ? 3 : 2, 0, 1, 'center');
       } else if (item.shocked && y0 > 12 && transformY < 6) {
-        drawOutlinedText(this.fb, SCREEN_W, SCREEN_H, 'ZAP', spriteScreenX, statusY, Math.floor(time * 14) % 2 === 0 ? 3 : 2, 0, 1, 'center');
+        drawOutlinedText(this.fb, this.w, SCREEN_H, 'ZAP', spriteScreenX, statusY, Math.floor(time * 14) % 2 === 0 ? 3 : 2, 0, 1, 'center');
       } else if (item.stagger && y0 > 12 && transformY < 6) {
-        drawOutlinedText(this.fb, SCREEN_W, SCREEN_H, '*', spriteScreenX, statusY, 3, 0, 1, 'center');
+        drawOutlinedText(this.fb, this.w, SCREEN_H, '*', spriteScreenX, statusY, 3, 0, 1, 'center');
       }
 
       if (hasBar && item.hpRatio !== undefined) {
@@ -1047,6 +1082,8 @@ export class GameBoyRenderer {
   }
 
   private renderWeaponViewmodel(player: PlayerState, time: number, shakeX: number, shakeY: number): void {
+    const ox = Math.floor((this.w - SCREEN_W) / 2);
+    const wingShift = Math.floor(ox * 0.45);
     const idleBobX = Math.cos(player.bobPhase * 0.5) * 2.5 + Math.sin(time * 2.2) * 0.7;
     const idleBobY = Math.abs(Math.sin(player.bobPhase * 0.5)) * 2.5 + Math.cos(time * 2.2) * 0.7;
     const recoilY = player.recoil * 12;
@@ -1065,7 +1102,7 @@ export class GameBoyRenderer {
               : SPRITES.shield;
 
     const shieldLift = player.blockActive ? -22 : 0;
-    let leftX = 12 + idleBobX * 0.5 + (player.blockActive ? 28 : 0) + shakeX;
+    let leftX = 12 + wingShift + idleBobX * 0.5 + (player.blockActive ? 28 + Math.floor(ox * 0.55) : 0) + shakeX;
     let leftY = VIEW_H - (isTome ? 24 + Math.sin(time * 4) * 2 : 22) + idleBobY * 0.5 + shieldLift + recoilY * 0.5 + shakeY;
     if (isDual && player.attackTimer > 0) {
       const p = 1 - player.attackTimer / player.attackDur;
@@ -1079,13 +1116,15 @@ export class GameBoyRenderer {
         : isTome && player.castFlash > 0.2
           ? 3
           : undefined;
-    blitSprite(this.fb, SCREEN_W, VIEW_H, offSprite, leftX, leftY, leftScale, false, leftForce);
+    blitSprite(this.fb, this.w, VIEW_H, offSprite, leftX, leftY, leftScale, false, leftForce);
     if (player.blockActive && player.blockTimer > 0) {
       this.ditherRect(leftX, leftY, offSprite.w * leftScale, 3, 3, 0.85);
     }
 
-    let swX = SCREEN_W - 48 + idleBobX + shakeX;
-    let swY = VIEW_H - 34 + idleBobY + recoilY + shakeY;
+    const chargeJitter = player.chargeReady ? Math.sin(time * 58) * 1.4 : 0;
+    const chargeBack = player.chargeRatio * 10;
+    let swX = this.w - 48 - wingShift + idleBobX + chargeBack + chargeJitter + shakeX;
+    let swY = VIEW_H - 34 + idleBobY + recoilY + chargeBack * 0.75 + shakeY;
     let flip = false;
 
     if (player.castFlash > 0) {
@@ -1093,21 +1132,34 @@ export class GameBoyRenderer {
       this.ditherRect(swX - 6, swY - 6, 22, 22, 3, player.castFlash);
     }
 
+    // Crisp heavy-slash shockwave crescent across screen center!
+    if (player.heavySlashFlash > 0) {
+      const cx = this.w / 2;
+      const rad = 46;
+      for (let i = 0; i < 26; i++) {
+        const t = i / 25;
+        const ax = cx - rad + t * rad * 2 + shakeX;
+        const ay = 52 - Math.sin(t * Math.PI) * 24 + shakeY;
+        this.fillRect(ax, ay, 4, 2, 3);
+        this.fillRect(ax, ay + 2, 3, 2, Math.floor(time * 24) % 2 === 0 ? 3 : 2);
+      }
+    }
+
     if (player.attackTimer > 0) {
       const p = 1 - player.attackTimer / player.attackDur;
       const swing = Math.sin(p * Math.PI);
       if (player.attackCombo % 2 === 0) {
-        swX = SCREEN_W - 42 - p * 68 + shakeX;
+        swX = ox + 118 - p * 68 + shakeX;
         swY = VIEW_H - 42 - swing * 18 + p * 12 + recoilY + shakeY;
       } else {
-        swX = SCREEN_W - 108 + p * 68 + shakeX;
+        swX = ox + 52 + p * 68 + shakeX;
         swY = VIEW_H - 40 - swing * 16 + p * 10 + recoilY + shakeY;
         flip = true;
       }
       if (p > 0.12 && p < 0.72) {
         for (let i = 0; i < 18; i++) {
           const t = i / 17;
-          const ax = flip ? 42 + t * 76 : 118 - t * 76;
+          const ax = ox + (flip ? 42 + t * 76 : 118 - t * 76);
           const ay = 40 + Math.sin(t * Math.PI) * -14 + (t - p) * 32;
           if (Math.abs(t - p) < 0.35) {
             this.fillRect(ax + shakeX, ay + shakeY, 3, 2, 3);
@@ -1131,19 +1183,35 @@ export class GameBoyRenderer {
                 ? SPRITES.cleaver
                 : SPRITES.sword;
     const swordForce =
-      (player.weapon === 'sunblade' ||
-        player.weapon === 'voidblade' ||
-        player.weapon === 'frostaxe' ||
-        player.weapon === 'bloodfang') &&
-      Math.floor(time * 12) % 2 === 0
+      player.chargeReady && Math.floor(time * 16) % 2 === 0
         ? 3
-        : undefined;
-    blitSprite(this.fb, SCREEN_W, VIEW_H, weapSprite, swX, swY, 3, flip, swordForce);
+        : (player.weapon === 'sunblade' ||
+            player.weapon === 'voidblade' ||
+            player.weapon === 'frostaxe' ||
+            player.weapon === 'bloodfang') &&
+          Math.floor(time * 12) % 2 === 0
+          ? 3
+          : undefined;
+    blitSprite(this.fb, this.w, VIEW_H, weapSprite, swX, swY, 3, flip, swordForce);
+
+    // Compact charge bar while holding attack
+    if (player.chargeRatio > 0) {
+      const cw = 46;
+      const cx = Math.floor(this.w / 2 - cw / 2);
+      const cy = VIEW_H - 7;
+      this.fillRect(cx - 1, cy - 1, cw + 2, 5, 0);
+      this.fillRect(cx, cy, cw, 3, 1);
+      const fill = Math.max(2, Math.round(cw * player.chargeRatio));
+      this.fillRect(cx, cy, fill, 3, player.chargeReady && Math.floor(time * 16) % 2 === 0 ? 3 : player.chargeReady ? 2 : 3);
+      if (player.chargeReady) {
+        drawOutlinedText(this.fb, this.w, SCREEN_H, 'HEAVY!', this.w / 2, cy - 8, 3, 0, 1, 'center');
+      }
+    }
   }
 
   private renderBossBar(boss: Enemy): void {
     const bw = 92;
-    const bx = Math.floor((SCREEN_W - bw) / 2);
+    const bx = Math.floor((this.w - bw) / 2);
     const by = 12;
     const teleMap: Record<string, string> = {
       slam: 'SLM',
@@ -1153,7 +1221,7 @@ export class GameBoyRenderer {
     };
     const tele = boss.state === 'windup' && boss.telegraphKind ? ` [${teleMap[boss.telegraphKind] ?? '!'}]` : '';
     const label = `${boss.phase === 2 ? `${boss.name} II` : boss.name}${tele}`;
-    drawOutlinedText(this.fb, SCREEN_W, SCREEN_H, label, SCREEN_W / 2, by, 3, 0, 1, 'center');
+    drawOutlinedText(this.fb, this.w, SCREEN_H, label, this.w / 2, by, 3, 0, 1, 'center');
     this.fillRect(bx - 1, by + 6, bw + 2, 5, 0);
     this.fillRect(bx, by + 7, bw, 3, 1);
     const fill = Math.max(0, Math.round((boss.hp / boss.maxHp) * bw));
@@ -1171,57 +1239,75 @@ export class GameBoyRenderer {
 
   private renderHUD(st: RenderState): void {
     const { player, floor } = st;
-    this.fillRect(0, HUD_Y, SCREEN_W, HUD_H, 0);
-    this.fillRect(0, HUD_Y, SCREEN_W, 1, 2);
-    this.fillRect(0, HUD_Y + 1, SCREEN_W, 1, 1);
+    const ox = Math.floor((this.w - SCREEN_W) / 2);
+    this.fillRect(0, HUD_Y, this.w, HUD_H, 0);
+    this.fillRect(0, HUD_Y, this.w, 1, 2);
+    this.fillRect(0, HUD_Y + 1, this.w, 1, 1);
+
+    // Optional clean widescreen flanking gear panels when extra horizontal space exists!
+    if (ox >= 28) {
+      const lw = ox - 5;
+      this.fillRect(ox - 2, HUD_Y + 3, 1, HUD_H - 6, 1);
+      this.fillRect(ox + SCREEN_W + 1, HUD_Y + 3, 1, HUD_H - 6, 1);
+      drawPixelText(this.fb, this.w, SCREEN_H, WEAPON_META[player.weapon].short, 3, HUD_Y + 6, 3, 1);
+      drawPixelText(this.fb, this.w, SCREEN_H, OFFHAND_META[player.offhand].short, 3, HUD_Y + 15, 2, 1);
+      drawPixelText(this.fb, this.w, SCREEN_H, ARMOR_META[player.armor].short, 3, HUD_Y + 23, 1, 1);
+
+      const rx = ox + SCREEN_W + 5;
+      if (lw >= 24) {
+        drawPixelText(this.fb, this.w, SCREEN_H, `ATK${player.atk}`, rx, HUD_Y + 6, 3, 1);
+        drawPixelText(this.fb, this.w, SCREEN_H, `KL:${player.kills}`, rx, HUD_Y + 15, 2, 1);
+        const scTxt = lw >= 32 ? `SC:${player.score}` : `${player.score}`;
+        drawPixelText(this.fb, this.w, SCREEN_H, scTxt, rx, HUD_Y + 23, 1, 1);
+      }
+    }
 
     const psnBlink = player.poisonTimer > 0 && Math.floor(st.time * 8) % 2 === 0;
-    this.drawBox(3, HUD_Y + 4, 24, 24, 1, psnBlink ? 3 : 2, 0);
-    blitSprite(this.fb, SCREEN_W, SCREEN_H, this.getPortraitForPlayer(player), 7, HUD_Y + 8, 1);
+    this.drawBox(ox + 3, HUD_Y + 4, 24, 24, 1, psnBlink ? 3 : 2, 0);
+    blitSprite(this.fb, this.w, SCREEN_H, this.getPortraitForPlayer(player), ox + 7, HUD_Y + 8, 1);
     if (player.poisonTimer > 0) {
-      drawPixelText(this.fb, SCREEN_W, SCREEN_H, 'PSN', 15, HUD_Y + 22, psnBlink ? 3 : 0, 1, undefined, 'center');
+      drawPixelText(this.fb, this.w, SCREEN_H, 'PSN', ox + 15, HUD_Y + 22, psnBlink ? 3 : 0, 1, undefined, 'center');
     }
 
     if (player.maxHp <= 6) {
       for (let i = 0; i < player.maxHp; i++) {
-        blitSprite(this.fb, SCREEN_W, SCREEN_H, i < player.hp ? SPRITES.icon_heart : SPRITES.icon_heart_empty, 30 + i * 8, HUD_Y + 4, 1);
+        blitSprite(this.fb, this.w, SCREEN_H, i < player.hp ? SPRITES.icon_heart : SPRITES.icon_heart_empty, ox + 30 + i * 8, HUD_Y + 4, 1);
       }
     } else {
-      // Exact heart + segmented HP bar + numeric readout so 8-12 HP classes never clip!
-      blitSprite(this.fb, SCREEN_W, SCREEN_H, SPRITES.icon_heart, 30, HUD_Y + 4, 1);
+      blitSprite(this.fb, this.w, SCREEN_H, SPRITES.icon_heart, ox + 30, HUD_Y + 4, 1);
       const hpW = 26;
       const hpFill = Math.max(0, Math.round((player.hp / player.maxHp) * hpW));
-      this.fillRect(39, HUD_Y + 5, hpW + 2, 5, 1);
-      this.fillRect(40, HUD_Y + 6, hpW, 3, 0);
-      if (hpFill > 0) this.fillRect(40, HUD_Y + 6, hpFill, 3, 3);
-      drawPixelText(this.fb, SCREEN_W, SCREEN_H, `${player.hp}/${player.maxHp}`, 69, HUD_Y + 5, 3, 1);
+      this.fillRect(ox + 39, HUD_Y + 5, hpW + 2, 5, 1);
+      this.fillRect(ox + 40, HUD_Y + 6, hpW, 3, 0);
+      if (hpFill > 0) this.fillRect(ox + 40, HUD_Y + 6, hpFill, 3, 3);
+      drawPixelText(this.fb, this.w, SCREEN_H, `${player.hp}/${player.maxHp}`, ox + 69, HUD_Y + 5, 3, 1);
     }
     const flBadge = player.difficulty === 'hardcore' ? `H${floor.level}` : `B${floor.level}`;
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, flBadge, 106, HUD_Y + 5, 3, 1, undefined, 'right');
+    drawPixelText(this.fb, this.w, SCREEN_H, flBadge, ox + 106, HUD_Y + 5, 3, 1, undefined, 'right');
 
     const mpW = 36;
     const mpFill = Math.round((player.mp / player.maxMp) * mpW);
-    this.fillRect(30, HUD_Y + 13, mpW + 2, 4, 1);
-    this.fillRect(31, HUD_Y + 14, mpW, 2, 0);
-    if (mpFill > 0) this.fillRect(31, HUD_Y + 14, mpFill, 2, 3);
+    this.fillRect(ox + 30, HUD_Y + 13, mpW + 2, 4, 1);
+    this.fillRect(ox + 31, HUD_Y + 14, mpW, 2, 0);
+    if (mpFill > 0) this.fillRect(ox + 31, HUD_Y + 14, mpFill, 2, 3);
     const sp = SPELLS[player.spell];
     const ready = player.mp >= getEffectiveSpellMpCost(player.spell, player.offhand) && player.spellCooldown <= 0;
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `C:${sp.short}`, 70, HUD_Y + 13, ready ? 3 : 1, 1);
+    drawPixelText(this.fb, this.w, SCREEN_H, `C:${sp.short}`, ox + 70, HUD_Y + 13, ready ? 3 : 1, 1);
 
     const stW = 36;
     const stFill = Math.round((player.stamina / player.maxStamina) * stW);
-    this.fillRect(31, HUD_Y + 18, stW, 1, 1);
-    if (stFill > 0) this.fillRect(31, HUD_Y + 18, stFill, 1, 2);
+    this.fillRect(ox + 31, HUD_Y + 18, stW, 1, 1);
+    if (stFill > 0) this.fillRect(ox + 31, HUD_Y + 18, stFill, 1, 2);
 
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `G:${player.gold}`, 30, HUD_Y + 22, 3, 1);
-    blitSprite(this.fb, SCREEN_W, SCREEN_H, SPRITES.icon_key_hud, 64, HUD_Y + 22, 1);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `${player.keys}`, 73, HUD_Y + 22, 3, 1);
-    blitSprite(this.fb, SCREEN_W, SCREEN_H, SPRITES.icon_potion_hud, 82, HUD_Y + 22, 1);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `${player.potions}`, 90, HUD_Y + 22, 3, 1);
+    drawPixelText(this.fb, this.w, SCREEN_H, `G:${player.gold}`, ox + 30, HUD_Y + 22, 3, 1);
+    blitSprite(this.fb, this.w, SCREEN_H, SPRITES.icon_key_hud, ox + 64, HUD_Y + 22, 1);
+    drawPixelText(this.fb, this.w, SCREEN_H, `${player.keys}`, ox + 73, HUD_Y + 22, 3, 1);
+    blitSprite(this.fb, this.w, SCREEN_H, SPRITES.icon_potion_hud, ox + 82, HUD_Y + 22, 1);
+    drawPixelText(this.fb, this.w, SCREEN_H, `${player.potions}`, ox + 90, HUD_Y + 22, 3, 1);
 
-    this.fillRect(108, HUD_Y + 3, 1, HUD_H - 6, 1);
+    this.fillRect(ox + 108, HUD_Y + 3, 1, HUD_H - 6, 1);
 
-    const mapX = 112;
+    const mapX = ox + 112;
     const mapY = HUD_Y + 3;
     const mapW = 45;
     const mapH = 26;
@@ -1251,119 +1337,124 @@ export class GameBoyRenderer {
   }
 
   private renderTitleOverlay(st: RenderState): void {
-    this.ditherRect(0, 14, SCREEN_W, 50, 0, 0.45);
-    this.ditherRect(0, 84, SCREEN_W, 54, 0, 0.56);
-    drawOutlinedText(this.fb, SCREEN_W, SCREEN_H, 'MOSSCRYPT', SCREEN_W / 2, 24, 3, 0, 3, 'center');
-    this.fillRect(24, 43, 112, 1, 0);
-    this.fillRect(26, 44, 108, 2, 3);
-    this.fillRect(24, 46, 112, 1, 0);
-    drawOutlinedText(this.fb, SCREEN_W, SCREEN_H, 'DX EDITION', SCREEN_W / 2, 51, 2, 0, 1, 'center');
+    const ox = Math.floor((this.w - SCREEN_W) / 2);
+    this.ditherRect(0, 14, this.w, 50, 0, 0.45);
+    this.ditherRect(0, 84, this.w, 54, 0, 0.56);
+    drawOutlinedText(this.fb, this.w, SCREEN_H, 'MOSSCRYPT', this.w / 2, 24, 3, 0, 3, 'center');
+    this.fillRect(ox + 24, 43, 112, 1, 0);
+    this.fillRect(ox + 26, 44, 108, 2, 3);
+    this.fillRect(ox + 24, 46, 112, 1, 0);
+    drawOutlinedText(this.fb, this.w, SCREEN_H, 'DX EDITION', this.w / 2, 51, 2, 0, 1, 'center');
 
     if (Math.floor(st.time * 2.4) % 2 === 0) {
-      drawOutlinedText(this.fb, SCREEN_W, SCREEN_H, '> PRESS START <', SCREEN_W / 2, 95, 3, 0, 1, 'center');
+      drawOutlinedText(this.fb, this.w, SCREEN_H, '> PRESS START <', this.w / 2, 95, 3, 0, 1, 'center');
     }
     if (st.save.bestScore > 0) {
-      drawOutlinedText(this.fb, SCREEN_W, SCREEN_H, `BEST ${st.save.bestScore}  B${st.save.bestFloor}`, SCREEN_W / 2, 111, 2, 0, 1, 'center');
+      drawOutlinedText(this.fb, this.w, SCREEN_H, `BEST ${st.save.bestScore}  B${st.save.bestFloor}`, this.w / 2, 111, 2, 0, 1, 'center');
     }
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, 'A:HERO  B:PALETTE', SCREEN_W / 2, 128, 2, 1, 0, 'center');
+    drawPixelText(this.fb, this.w, SCREEN_H, 'A:HERO  B:PALETTE', this.w / 2, 128, 2, 1, 0, 'center');
   }
 
   private renderClassSelectOverlay(st: RenderState): void {
-    this.ditherRect(0, 0, SCREEN_W, SCREEN_H, 0, 0.78);
-    this.drawBox(6, 6, SCREEN_W - 12, SCREEN_H - 12, 0, 3, 2);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, 'PICK HERO', SCREEN_W / 2, 12, 3, 1, undefined, 'center');
+    const ox = Math.floor((this.w - SCREEN_W) / 2);
+    this.ditherRect(0, 0, this.w, SCREEN_H, 0, 0.78);
+    this.drawBox(ox + 6, 6, SCREEN_W - 12, SCREEN_H - 12, 0, 3, 2);
+    drawPixelText(this.fb, this.w, SCREEN_H, 'PICK HERO', this.w / 2, 12, 3, 1, undefined, 'center');
 
     HERO_CLASS_ORDER.forEach((cid, i) => {
       const def = HERO_CLASSES[cid];
       const active = st.classCursor === cid;
-      const bx = 12 + i * 47;
+      const bx = ox + 12 + i * 47;
       const by = 22;
       this.drawBox(bx, by, 44, 54, active ? 1 : 0, active ? 3 : 1, active ? 2 : 0);
       const face = cid === 'pyro' ? SPRITES.face_pyro : cid === 'rogue' ? SPRITES.face_rogue : SPRITES.face_calm;
-      blitSprite(this.fb, SCREEN_W, SCREEN_H, face, bx + 14, by + 5, 1);
-      drawPixelText(this.fb, SCREEN_W, SCREEN_H, def.short, bx + 22, by + 24, active ? 3 : 2, 1, undefined, 'center');
-      drawPixelText(this.fb, SCREEN_W, SCREEN_H, `HP${def.hp}`, bx + 22, by + 34, 2, 1, undefined, 'center');
-      drawPixelText(this.fb, SCREEN_W, SCREEN_H, `MP${def.mp}`, bx + 22, by + 43, 2, 1, undefined, 'center');
+      blitSprite(this.fb, this.w, SCREEN_H, face, bx + 14, by + 5, 1);
+      drawPixelText(this.fb, this.w, SCREEN_H, def.short, bx + 22, by + 24, active ? 3 : 2, 1, undefined, 'center');
+      drawPixelText(this.fb, this.w, SCREEN_H, `HP${def.hp}`, bx + 22, by + 34, 2, 1, undefined, 'center');
+      drawPixelText(this.fb, this.w, SCREEN_H, `MP${def.mp}`, bx + 22, by + 43, 2, 1, undefined, 'center');
     });
 
     const cur = HERO_CLASSES[st.classCursor];
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `${cur.name} · ${cur.perk}`, SCREEN_W / 2, 82, 2, 1, undefined, 'center');
+    drawPixelText(this.fb, this.w, SCREEN_H, `${cur.name} · ${cur.perk}`, this.w / 2, 82, 2, 1, undefined, 'center');
     const modeLabel = st.selectEndless ? '< ENDLESS CRYPT >' : '< STORY B1-B10 >';
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, modeLabel, SCREEN_W / 2, 94, 3, 1, undefined, 'center');
+    drawPixelText(this.fb, this.w, SCREEN_H, modeLabel, this.w / 2, 94, 3, 1, undefined, 'center');
 
     const mut = MUTATORS.find((m) => m.id === st.selectMutator)?.short ?? 'OFF';
     const diff = st.selectDifficulty === 'hardcore' ? 'HARD 2X' : 'NORMAL';
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `${diff} · MUT:${mut}`, SCREEN_W / 2, 106, 2, 1, undefined, 'center');
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, 'UD:MODE  A:DELVE', SCREEN_W / 2, 121, 3, 1, undefined, 'center');
+    drawPixelText(this.fb, this.w, SCREEN_H, `${diff} · MUT:${mut}`, this.w / 2, 106, 2, 1, undefined, 'center');
+    drawPixelText(this.fb, this.w, SCREEN_H, 'UD:MODE  A:DELVE', this.w / 2, 121, 3, 1, undefined, 'center');
   }
 
   private renderShopOverlay(st: RenderState): void {
-    this.ditherRect(0, 0, SCREEN_W, VIEW_H, 0, 0.72);
-    this.drawBox(6, 6, SCREEN_W - 12, VIEW_H - 12, 0, 3, 2);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, 'PEDDLER', 14, 12, 3, 1);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `GOLD ${st.player.gold}`, SCREEN_W - 14, 12, 3, 1, undefined, 'right');
+    const ox = Math.floor((this.w - SCREEN_W) / 2);
+    this.ditherRect(0, 0, this.w, VIEW_H, 0, 0.72);
+    this.drawBox(ox + 6, 6, SCREEN_W - 12, VIEW_H - 12, 0, 3, 2);
+    drawPixelText(this.fb, this.w, SCREEN_H, 'PEDDLER', ox + 14, 12, 3, 1);
+    drawPixelText(this.fb, this.w, SCREEN_H, `GOLD ${st.player.gold}`, ox + SCREEN_W - 14, 12, 3, 1, undefined, 'right');
 
     st.shopItems.forEach((it, idx) => {
       const active = idx === st.shopIndex;
       const by = 24 + idx * 17;
-      this.drawBox(11, by, SCREEN_W - 22, 15, active ? 1 : 0, active ? 3 : 1, active ? 2 : 0);
+      this.drawBox(ox + 11, by, SCREEN_W - 22, 15, active ? 1 : 0, active ? 3 : 1, active ? 2 : 0);
       const label = it.sold ? `${it.title} [SOLD]` : it.title;
-      drawPixelText(this.fb, SCREEN_W, SCREEN_H, (active ? '>' : ' ') + label, 15, by + 5, it.sold ? 1 : active ? 3 : 2, 1);
+      drawPixelText(this.fb, this.w, SCREEN_H, (active ? '>' : ' ') + label, ox + 15, by + 5, it.sold ? 1 : active ? 3 : 2, 1);
       if (!it.sold) {
         const can = st.player.gold >= it.cost;
-        drawPixelText(this.fb, SCREEN_W, SCREEN_H, `${it.cost}G`, SCREEN_W - 16, by + 5, can ? 3 : 1, 1, undefined, 'right');
+        drawPixelText(this.fb, this.w, SCREEN_H, `${it.cost}G`, ox + SCREEN_W - 16, by + 5, can ? 3 : 1, 1, undefined, 'right');
       }
     });
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, 'A:BUY  B:LEAVE', SCREEN_W / 2, VIEW_H - 14, 2, 1, undefined, 'center');
+    drawPixelText(this.fb, this.w, SCREEN_H, 'A:BUY  B:LEAVE', this.w / 2, VIEW_H - 14, 2, 1, undefined, 'center');
   }
 
   private renderEncounterOverlay(st: RenderState): void {
     const enc = st.encounter;
     if (!enc) return;
-    this.ditherRect(0, 0, SCREEN_W, VIEW_H, 0, 0.78);
-    this.drawBox(6, 6, SCREEN_W - 12, VIEW_H - 12, 0, 3, 2);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, enc.title, 14, 12, 3, 1);
+    const ox = Math.floor((this.w - SCREEN_W) / 2);
+    this.ditherRect(0, 0, this.w, VIEW_H, 0, 0.78);
+    this.drawBox(ox + 6, 6, SCREEN_W - 12, VIEW_H - 12, 0, 3, 2);
+    drawPixelText(this.fb, this.w, SCREEN_H, enc.title, ox + 14, 12, 3, 1);
     if (enc.kind !== 'lore') {
-      drawPixelText(this.fb, SCREEN_W, SCREEN_H, `${st.player.gold}G`, SCREEN_W - 14, 12, 3, 1, undefined, 'right');
+      drawPixelText(this.fb, this.w, SCREEN_H, `${st.player.gold}G`, ox + SCREEN_W - 14, 12, 3, 1, undefined, 'right');
     }
 
     let y = 22;
     for (const line of enc.lines.slice(0, 3)) {
-      drawPixelText(this.fb, SCREEN_W, SCREEN_H, line, enc.kind === 'lore' ? SCREEN_W / 2 : 14, y, 2, 1, undefined, enc.kind === 'lore' ? 'center' : 'left');
+      drawPixelText(this.fb, this.w, SCREEN_H, line, enc.kind === 'lore' ? this.w / 2 : ox + 14, y, 2, 1, undefined, enc.kind === 'lore' ? 'center' : 'left');
       y += 9;
     }
 
     const optStartY = enc.kind === 'lore' ? VIEW_H - 34 : 33;
-    const rowH = enc.kind === 'lore' ? 16 : 16;
+    const rowH = 16;
     enc.options.forEach((opt, idx) => {
       const active = idx === st.encounterIndex;
       const by = optStartY + idx * rowH;
-      this.drawBox(11, by, SCREEN_W - 22, 14, active ? 1 : 0, active ? 3 : 1, active ? 2 : 0);
+      this.drawBox(ox + 11, by, SCREEN_W - 22, 14, active ? 1 : 0, active ? 3 : 1, active ? 2 : 0);
       const col = opt.disabled ? 1 : active ? 3 : 2;
-      drawPixelText(this.fb, SCREEN_W, SCREEN_H, (active ? '>' : ' ') + opt.label, 14, by + 4, col, 1);
+      drawPixelText(this.fb, this.w, SCREEN_H, (active ? '>' : ' ') + opt.label, ox + 14, by + 4, col, 1);
       const rightTxt = opt.cost ? `${opt.cost}G` : opt.sub;
       if (rightTxt) {
-        drawPixelText(this.fb, SCREEN_W, SCREEN_H, rightTxt, SCREEN_W - 15, by + 4, opt.disabled ? 1 : active ? 3 : 2, 1, undefined, 'right');
+        drawPixelText(this.fb, this.w, SCREEN_H, rightTxt, ox + SCREEN_W - 15, by + 4, opt.disabled ? 1 : active ? 3 : 2, 1, undefined, 'right');
       }
     });
 
     if (enc.kind !== 'lore') {
       const activeOpt = enc.options[st.encounterIndex];
       const foot = activeOpt?.cost && activeOpt.sub ? activeOpt.sub : 'A:PICK  B:EXIT';
-      drawPixelText(this.fb, SCREEN_W, SCREEN_H, foot, SCREEN_W / 2, VIEW_H - 13, 2, 1, undefined, 'center');
+      drawPixelText(this.fb, this.w, SCREEN_H, foot, this.w / 2, VIEW_H - 13, 2, 1, undefined, 'center');
     }
   }
 
   private renderFullMapOverlay(st: RenderState): void {
     const { floor, player } = st;
-    this.ditherRect(0, 0, SCREEN_W, VIEW_H, 0, 0.72);
-    this.drawBox(10, 6, SCREEN_W - 20, VIEW_H - 12, 0, 3, 1);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, floor.name, SCREEN_W / 2, 11, 3, 1, undefined, 'center');
+    const boxX = Math.floor((this.w - (SCREEN_W - 20)) / 2);
+    this.ditherRect(0, 0, this.w, VIEW_H, 0, 0.72);
+    this.drawBox(boxX, 6, SCREEN_W - 20, VIEW_H - 12, 0, 3, 1);
+    drawPixelText(this.fb, this.w, SCREEN_H, floor.name, this.w / 2, 11, 3, 1, undefined, 'center');
 
     const cell = 5;
     const mapPixW = floor.width * cell;
     const mapPixH = floor.height * cell;
-    const ox = Math.floor((SCREEN_W - mapPixW) / 2);
+    const ox = Math.floor((this.w - mapPixW) / 2);
     const oy = Math.floor(19 + (VIEW_H - 35 - mapPixH) / 2);
 
     for (let y = 0; y < floor.height; y++) {
@@ -1426,65 +1517,69 @@ export class GameBoyRenderer {
     const ddy = [-2, 0, 2, 0][player.dir];
     this.putPixel(plx + 1 + ddx, ply + 1 + ddy, 3);
 
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, floor.isEndless ? `SEED ${floor.seed}` : 'SEL/B: CLOSE', SCREEN_W / 2, VIEW_H - 14, 2, 1, undefined, 'center');
+    drawPixelText(this.fb, this.w, SCREEN_H, floor.isEndless ? `SEED ${floor.seed}` : 'SEL/B: CLOSE', this.w / 2, VIEW_H - 14, 2, 1, undefined, 'center');
   }
 
   private renderPauseOverlay(st: RenderState): void {
-    this.ditherRect(0, 0, SCREEN_W, VIEW_H, 0, 0.65);
-    this.drawBox(22, 18, 116, 76, 0, 3, 1);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, 'PAUSED', SCREEN_W / 2, 26, 3, 1, undefined, 'center');
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `SCORE  ${st.player.score}`, SCREEN_W / 2, 40, 2, 1, undefined, 'center');
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `KILLS  ${st.player.kills}`, SCREEN_W / 2, 50, 2, 1, undefined, 'center');
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `PARRY  ${st.player.parries}`, SCREEN_W / 2, 60, 2, 1, undefined, 'center');
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `SEED ${st.floor.seed}`, SCREEN_W / 2, 70, 1, 1, undefined, 'center');
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, 'START: RESUME', SCREEN_W / 2, 82, 3, 1, undefined, 'center');
+    const ox = Math.floor((this.w - SCREEN_W) / 2);
+    this.ditherRect(0, 0, this.w, VIEW_H, 0, 0.65);
+    this.drawBox(ox + 22, 18, 116, 76, 0, 3, 1);
+    drawPixelText(this.fb, this.w, SCREEN_H, 'PAUSED', this.w / 2, 26, 3, 1, undefined, 'center');
+    drawPixelText(this.fb, this.w, SCREEN_H, `SCORE  ${st.player.score}`, this.w / 2, 40, 2, 1, undefined, 'center');
+    drawPixelText(this.fb, this.w, SCREEN_H, `KILLS  ${st.player.kills}`, this.w / 2, 50, 2, 1, undefined, 'center');
+    drawPixelText(this.fb, this.w, SCREEN_H, `PARRY  ${st.player.parries}`, this.w / 2, 60, 2, 1, undefined, 'center');
+    drawPixelText(this.fb, this.w, SCREEN_H, `SEED ${st.floor.seed}`, this.w / 2, 70, 1, 1, undefined, 'center');
+    drawPixelText(this.fb, this.w, SCREEN_H, 'START: RESUME', this.w / 2, 82, 3, 1, undefined, 'center');
   }
 
   private renderChoiceOverlay(st: RenderState): void {
-    this.ditherRect(0, 0, SCREEN_W, VIEW_H, 0, 0.7);
-    this.drawBox(8, 12, SCREEN_W - 16, 88, 0, 3, 2);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, 'CHOOSE BOON', SCREEN_W / 2, 19, 3, 1, undefined, 'center');
+    const ox = Math.floor((this.w - SCREEN_W) / 2);
+    this.ditherRect(0, 0, this.w, VIEW_H, 0, 0.7);
+    this.drawBox(ox + 8, 12, SCREEN_W - 16, 88, 0, 3, 2);
+    drawPixelText(this.fb, this.w, SCREEN_H, 'CHOOSE BOON', this.w / 2, 19, 3, 1, undefined, 'center');
 
     st.choices.forEach((ch, idx) => {
       const active = idx === st.choiceIndex;
       const by = 32 + idx * 29;
-      this.drawBox(14, by, SCREEN_W - 28, 25, active ? 1 : 0, active ? 3 : 2, active ? 2 : 0);
-      drawPixelText(this.fb, SCREEN_W, SCREEN_H, (active ? '> ' : '  ') + ch.title, 19, by + 5, active ? 3 : 2, 1);
-      drawPixelText(this.fb, SCREEN_W, SCREEN_H, ch.desc, 27, by + 14, active ? 2 : 1, 1);
+      this.drawBox(ox + 14, by, SCREEN_W - 28, 25, active ? 1 : 0, active ? 3 : 2, active ? 2 : 0);
+      drawPixelText(this.fb, this.w, SCREEN_H, (active ? '> ' : '  ') + ch.title, ox + 19, by + 5, active ? 3 : 2, 1);
+      drawPixelText(this.fb, this.w, SCREEN_H, ch.desc, ox + 27, by + 14, active ? 2 : 1, 1);
     });
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, 'A: PICK  UD: MOVE', SCREEN_W / 2, 91, 2, 1, undefined, 'center');
+    drawPixelText(this.fb, this.w, SCREEN_H, 'A: PICK  UD: MOVE', this.w / 2, 91, 2, 1, undefined, 'center');
   }
 
   private renderVictoryOverlay(st: RenderState): void {
-    this.ditherRect(0, 0, SCREEN_W, SCREEN_H, 0, 0.8);
-    this.drawBox(10, 12, SCREEN_W - 20, 120, 0, 3, 2);
-    drawOutlinedText(this.fb, SCREEN_W, SCREEN_H, 'VICTORY!', SCREEN_W / 2, 21, 3, 0, 2, 'center');
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `SCORE  ${st.player.score}`, 28, 41, 3, 1);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `GOLD   ${st.player.gold}`, 28, 51, 2, 1);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `KILLS  ${st.player.kills}`, 28, 61, 2, 1);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `PARRY  ${st.player.parries}`, 28, 71, 2, 1);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `SECRET ${st.player.secrets}`, 28, 81, 2, 1);
+    const ox = Math.floor((this.w - SCREEN_W) / 2);
+    this.ditherRect(0, 0, this.w, SCREEN_H, 0, 0.8);
+    this.drawBox(ox + 10, 12, SCREEN_W - 20, 120, 0, 3, 2);
+    drawOutlinedText(this.fb, this.w, SCREEN_H, 'VICTORY!', this.w / 2, 21, 3, 0, 2, 'center');
+    drawPixelText(this.fb, this.w, SCREEN_H, `SCORE  ${st.player.score}`, ox + 28, 41, 3, 1);
+    drawPixelText(this.fb, this.w, SCREEN_H, `GOLD   ${st.player.gold}`, ox + 28, 51, 2, 1);
+    drawPixelText(this.fb, this.w, SCREEN_H, `KILLS  ${st.player.kills}`, ox + 28, 61, 2, 1);
+    drawPixelText(this.fb, this.w, SCREEN_H, `PARRY  ${st.player.parries}`, ox + 28, 71, 2, 1);
+    drawPixelText(this.fb, this.w, SCREEN_H, `SECRET ${st.player.secrets}`, ox + 28, 81, 2, 1);
 
     const opt0 = st.victoryChoice === 0;
-    this.drawBox(18, 95, SCREEN_W - 36, 13, opt0 ? 1 : 0, opt0 ? 3 : 1, 0);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, (opt0 ? '> ' : '  ') + 'ENDLESS B11+', SCREEN_W / 2, 99, opt0 ? 3 : 2, 1, undefined, 'center');
+    this.drawBox(ox + 18, 95, SCREEN_W - 36, 13, opt0 ? 1 : 0, opt0 ? 3 : 1, 0);
+    drawPixelText(this.fb, this.w, SCREEN_H, (opt0 ? '> ' : '  ') + 'ENDLESS B11+', this.w / 2, 99, opt0 ? 3 : 2, 1, undefined, 'center');
 
     const opt1 = st.victoryChoice === 1;
-    this.drawBox(18, 111, SCREEN_W - 36, 13, opt1 ? 1 : 0, opt1 ? 3 : 1, 0);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, (opt1 ? '> ' : '  ') + 'NEW RUN', SCREEN_W / 2, 115, opt1 ? 3 : 2, 1, undefined, 'center');
+    this.drawBox(ox + 18, 111, SCREEN_W - 36, 13, opt1 ? 1 : 0, opt1 ? 3 : 1, 0);
+    drawPixelText(this.fb, this.w, SCREEN_H, (opt1 ? '> ' : '  ') + 'NEW RUN', this.w / 2, 115, opt1 ? 3 : 2, 1, undefined, 'center');
   }
 
   private renderGameOverOverlay(st: RenderState): void {
-    this.ditherRect(0, 0, SCREEN_W, SCREEN_H, 0, 0.8);
-    this.drawBox(14, 18, SCREEN_W - 28, 108, 0, 2, 1);
-    drawOutlinedText(this.fb, SCREEN_W, SCREEN_H, 'YOU DIED', SCREEN_W / 2, 30, 3, 0, 2, 'center');
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `FLOOR  B${st.floor.level}`, 30, 52, 2, 1);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `SCORE  ${st.player.score}`, 30, 62, 3, 1);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `BEST   ${st.save.bestScore}`, 30, 72, 2, 1);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `KILLS  ${st.player.kills}`, 30, 82, 2, 1);
-    drawPixelText(this.fb, SCREEN_W, SCREEN_H, `SEED ${st.floor.seed}`, 30, 92, 1, 1);
+    const ox = Math.floor((this.w - SCREEN_W) / 2);
+    this.ditherRect(0, 0, this.w, SCREEN_H, 0, 0.8);
+    this.drawBox(ox + 14, 18, SCREEN_W - 28, 108, 0, 2, 1);
+    drawOutlinedText(this.fb, this.w, SCREEN_H, 'YOU DIED', this.w / 2, 30, 3, 0, 2, 'center');
+    drawPixelText(this.fb, this.w, SCREEN_H, `FLOOR  B${st.floor.level}`, ox + 30, 52, 2, 1);
+    drawPixelText(this.fb, this.w, SCREEN_H, `SCORE  ${st.player.score}`, ox + 30, 62, 3, 1);
+    drawPixelText(this.fb, this.w, SCREEN_H, `BEST   ${st.save.bestScore}`, ox + 30, 72, 2, 1);
+    drawPixelText(this.fb, this.w, SCREEN_H, `KILLS  ${st.player.kills}`, ox + 30, 82, 2, 1);
+    drawPixelText(this.fb, this.w, SCREEN_H, `SEED ${st.floor.seed}`, ox + 30, 92, 1, 1);
     if (Math.floor(st.time * 2.5) % 2 === 0) {
-      drawPixelText(this.fb, SCREEN_W, SCREEN_H, 'A/START: RETRY', SCREEN_W / 2, 110, 3, 1, undefined, 'center');
+      drawPixelText(this.fb, this.w, SCREEN_H, 'A/START: RETRY', this.w / 2, 110, 3, 1, undefined, 'center');
     }
   }
 }

@@ -108,6 +108,66 @@ function isSolidWall(t: number): boolean {
   );
 }
 
+function isPermanentMountWall(t: number): boolean {
+  return isSolidWall(t) && t !== TileType.Secret;
+}
+
+/**
+ * Snaps wall-mounted torches and banners flush against an adjacent non-secret wall face.
+ * Orphan torches sitting in open paths/arenas become grounded floor braziers so nothing floats;
+ * orphan banners with no wall behind them are removed cleanly.
+ */
+export function anchorWallProps(data: FloorData): void {
+  const dirs: [number, number][] = [
+    [0, -1],
+    [1, 0],
+    [0, 1],
+    [-1, 0],
+  ];
+  const wallOffset = 0.4;
+  const kept: Prop[] = [];
+
+  for (const p of data.props) {
+    if (p.kind !== 'torch' && p.kind !== 'banner') {
+      kept.push(p);
+      continue;
+    }
+
+    let bestWall: [number, number] | null = null;
+    let pillarFallback: [number, number] | null = null;
+    for (const [dx, dy] of dirs) {
+      const nx = p.gx + dx;
+      const ny = p.gy + dy;
+      if (nx < 0 || ny < 0 || nx >= data.width || ny >= data.height) continue;
+      const t = data.tiles[ny][nx];
+      if (!isPermanentMountWall(t)) continue;
+      if (t === TileType.Pillar) {
+        if (!pillarFallback) pillarFallback = [dx, dy];
+      } else {
+        bestWall = [dx, dy];
+        break;
+      }
+    }
+
+    const mount = bestWall ?? pillarFallback;
+    if (mount) {
+      p.x = p.gx + 0.5 + mount[0] * wallOffset;
+      p.y = p.gy + 0.5 + mount[1] * wallOffset;
+      kept.push(p);
+    } else if (p.kind === 'torch') {
+      // Open walkway/arena torch -> convert into a grounded floor-standing iron brazier
+      p.kind = 'brazier';
+      p.x = p.gx + 0.5;
+      p.y = p.gy + 0.5;
+      if (data.torchMap[p.gy]) data.torchMap[p.gy][p.gx] = 1;
+      kept.push(p);
+    }
+    // Orphan banners without any solid wall behind them are omitted so they never float
+  }
+
+  data.props = kept;
+}
+
 function pickWallForBiome(biome: BiomeId, x: number, y: number, level: number): number {
   const h = (x * 73 + y * 131 + level * 29) % 17;
   switch (biome) {
@@ -373,7 +433,7 @@ const MAP_TEMPLATES: string[][] = [
     '###############',
     '#R.t...X...t.C#',
     '#..#..#.#..#..#',
-    '##D#...Z...#D##',
+    '##D#...Z...#?##',
     '#..P...t...P..#',
     '#t...5...6...t#',
     '#..P.T...T.P..#',
@@ -430,8 +490,8 @@ const MAP_TEMPLATES: string[][] = [
     '#..P.T...T.P..#',
     '#..####L####..#',
     '#C.#..F.F..#.R#',
-    '##D#...P...#D##',
-    '#K.#..$..e.#..#',
+    '##D#...P...#?##',
+    '#G.#.K$..e.#..#',
     '#..#t..S..t#H.#',
     '#B.#..*G...#B.#',
     '###############',
@@ -466,7 +526,7 @@ const MAP_TEMPLATES: string[][] = [
     '#..P..t.t..P..#',
     '#Q.9...*...7.Q#',
     '#H.#...#...#R.#',
-    '##D#..tSt..#D##',
+    '##D#..tSt..#?##',
     '#C.#..$.e..#.C#',
     '###############',
   ],
@@ -483,6 +543,9 @@ export function generateFloor(
     forceEndless || level > MAP_TEMPLATES.length
       ? generateProceduralFloor(level, seed)
       : buildTemplateFloor(level, seed);
+
+  // Anchor wall-mounted torches/banners flush to walls & ground orphan path torches as braziers
+  anchorWallProps(data);
 
   // Helper: true only if placing a solid prop at (x,y) cannot sever any corridor, T-junction, or doorway
   const isWalkableFloor = (tx: number, ty: number) =>
@@ -842,6 +905,7 @@ function buildTemplateFloor(level: number, seed = 'STORY1'): FloorData {
     secretFound: false,
     trapTimers,
     gateLinks,
+    wallCracks: {},
   };
   revealAround(floorData, spawnX, spawnY, 2);
   return floorData;
@@ -1063,7 +1127,9 @@ export function generateProceduralFloor(level: number, seed: string): FloorData 
     tiles[midY][secretX] = TileType.Empty;
     tiles[doorY][secretX] = TileType.Secret;
     props.push(makeProp('relic', secretX, secretY));
+    props.push(makeProp('gold', secretX, midY));
     occupied.add(keyOf(secretX, secretY));
+    occupied.add(keyOf(secretX, midY));
   }
 
   // Opposite edge gets a guaranteed lever/plate iron portcullis vault!
@@ -1177,6 +1243,7 @@ export function generateProceduralFloor(level: number, seed: string): FloorData 
     secretFound: false,
     trapTimers,
     gateLinks,
+    wallCracks: {},
   };
   revealAround(floorData, spawnX, spawnY, 2);
   return floorData;

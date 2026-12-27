@@ -1,5 +1,6 @@
 import { audio } from './audio';
 import {
+  anchorWallProps,
   generateFloor,
   isTileBlockingMove,
   makeEnemy,
@@ -232,6 +233,9 @@ export class GameEngine {
   private overlayCooldown = 0;
   private nextProjId = 1;
   private blockHeld = false;
+  private aHeld = false;
+  private chargeTime = 0;
+  private chargeNotified = false;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -338,6 +342,9 @@ export class GameEngine {
       combosHit: 0,
       floorCurseSpeed: 1,
       altarPacts: 0,
+      chargeRatio: 0,
+      chargeReady: false,
+      heavySlashFlash: 0,
     };
   }
 
@@ -370,6 +377,16 @@ export class GameEngine {
       this.ctx = ctx;
       this.render();
     }
+  }
+
+  public setViewportWidth(width: number): void {
+    const clamped = Math.max(SCREEN_W, Math.min(288, Math.round(width / 2) * 2));
+    if (this.canvas.width !== clamped) {
+      this.canvas.width = clamped;
+    }
+    this.ctx.imageSmoothingEnabled = false;
+    this.renderer.setWidth(clamped);
+    this.render();
   }
 
   public setDifficulty(diff: DifficultyId): void {
@@ -558,6 +575,9 @@ export class GameEngine {
     if (!this.floor.doorAnim) this.floor.doorAnim = {};
     if (!this.floor.doorOpening) this.floor.doorOpening = {};
     if (!this.floor.trapTimers) this.floor.trapTimers = {};
+    if (!this.floor.wallCracks) this.floor.wallCracks = {};
+    anchorWallProps(this.floor);
+    this.resetCharge();
     // Finalize any half-opened doors so loaded runs never freeze doors mid-slide
     for (const key of Object.keys(this.floor.doorOpening)) {
       const [sx, sy] = key.split(',').map(Number);
@@ -580,6 +600,9 @@ export class GameEngine {
     if (typeof this.player.combosHit !== 'number') this.player.combosHit = 0;
     if (typeof this.player.floorCurseSpeed !== 'number' || this.player.floorCurseSpeed <= 0) this.player.floorCurseSpeed = 1;
     if (typeof this.player.altarPacts !== 'number') this.player.altarPacts = 0;
+    if (typeof this.player.heavySlashFlash !== 'number') this.player.heavySlashFlash = 0;
+    if (typeof this.player.poisonTimer !== 'number') this.player.poisonTimer = 0;
+    if (typeof this.player.poisonTick !== 'number') this.player.poisonTick = 0;
     this.player.blockActive = false;
     this.player.invulnTimer = Math.max(0.8, this.player.invulnTimer);
     this.elapsedSec = snap.elapsedSec;
@@ -609,7 +632,8 @@ export class GameEngine {
     this.blockHeld = false;
     this.overlayCooldown = 0.2;
     this.mode = 'PLAYING';
-    audio.setMusicMood(this.floor.level, this.floor.enemies.some((e) => e.isBoss && e.state !== 'dead'), this.floor.biome);
+    const liveBoss = this.floor.enemies.find((e) => e.isBoss && e.state !== 'dead');
+    audio.setMusicMood(this.floor.level, Boolean(liveBoss), this.floor.biome, liveBoss?.phase ?? 1);
     audio.startMusic();
     audio.sfxKey();
     this.toastQueue.push(`LOADED B${this.floor.level}`);
@@ -697,6 +721,7 @@ export class GameEngine {
     this.floatingTexts = [];
     this.elapsedSec = 0;
     this.blockHeld = false;
+    this.resetCharge();
     this.shopItems = [];
     this.choices = [];
     this.encounter = null;
@@ -743,6 +768,7 @@ export class GameEngine {
       this.player.poisonTimer = 0;
       this.player.blockActive = false;
       this.blockHeld = false;
+      this.resetCharge();
       this.projectiles = [];
       this.particles = [];
       this.floatingTexts = [];
@@ -928,12 +954,14 @@ export class GameEngine {
     }
 
     if (btn === 'start') {
+      this.resetCharge();
       this.mode = 'PAUSED';
       audio.sfxClick();
       this.emitHud();
       return;
     }
     if (btn === 'select') {
+      this.resetCharge();
       this.mode = 'MAP';
       audio.sfxClick();
       this.emitHud();
@@ -947,9 +975,18 @@ export class GameEngine {
       case 'right': this.tryTurn(1); break;
       case 'strafeLeft': this.tryMove(((this.player.dir + 3) % 4) as Dir); break;
       case 'strafeRight': this.tryMove(((this.player.dir + 1) % 4) as Dir); break;
-      case 'a': this.performPrimaryAction(); break;
+      case 'a':
+        if (this.tryInteractOnly()) {
+          this.resetCharge();
+        } else {
+          this.aHeld = true;
+          this.chargeTime = 0;
+          this.chargeNotified = false;
+        }
+        break;
       case 'b':
         this.blockHeld = true;
+        this.resetCharge();
         this.performBlock();
         break;
     }
@@ -959,7 +996,24 @@ export class GameEngine {
     if (btn === 'b') {
       this.blockHeld = false;
       this.player.blockActive = false;
+    } else if (btn === 'a') {
+      if (this.aHeld && this.mode === 'PLAYING') {
+        const ratio = this.player.chargeRatio;
+        const wasReady = this.player.chargeReady;
+        this.resetCharge();
+        this.performPrimaryAction(wasReady ? 2 : ratio >= 0.35 ? 1 : 0);
+      } else {
+        this.resetCharge();
+      }
     }
+  }
+
+  private resetCharge(): void {
+    this.aHeld = false;
+    this.chargeTime = 0;
+    this.chargeNotified = false;
+    this.player.chargeRatio = 0;
+    this.player.chargeReady = false;
   }
 
   public castSpell(): void {
@@ -1236,7 +1290,17 @@ export class GameEngine {
           p.kind === 'urn')
     );
     if (interactive) return interactive;
-    return this.floor.props.find((p) => p.gx === gx && p.gy === gy && p.kind !== 'torch' && p.kind !== 'bones');
+    return this.floor.props.find(
+      (p) =>
+        p.gx === gx &&
+        p.gy === gy &&
+        p.kind !== 'torch' &&
+        p.kind !== 'brazier' &&
+        p.kind !== 'banner' &&
+        p.kind !== 'chain' &&
+        p.kind !== 'crystal' &&
+        p.kind !== 'bones'
+    );
   }
 
   private hasSolidPropAt(gx: number, gy: number): boolean {
@@ -1481,6 +1545,7 @@ export class GameEngine {
         return it;
       });
     }
+    this.resetCharge();
     this.shopIndex = 0;
     this.overlayCooldown = 0.2;
     this.mode = 'SHOP';
@@ -1537,7 +1602,10 @@ export class GameEngine {
       const bossAlive = this.floor.enemies.some((e) => e.isBoss && e.state !== 'dead');
       return bossAlive ? 'DEFEAT BOSS' : 'A: DESCEND';
     }
-    if (tile === TileType.Secret) return 'A: CRACKED..';
+    if (tile === TileType.Secret) {
+      const hits = this.floor.wallCracks?.[`${fx},${fy}`] ?? 0;
+      return hits > 0 ? `HIT WALL (${hits}/3)` : 'HOLD A: BREAK WALL';
+    }
 
     const pr = this.findPropAt(fx, fy);
     if (pr?.kind === 'merchant') return 'A: SHOP';
@@ -1636,6 +1704,7 @@ export class GameEngine {
       };
     }
     if (!enc) return;
+    this.resetCharge();
     this.encounter = enc;
     this.encounterIndex = keepIndex ? Math.min(this.encounterIndex, enc.options.length - 1) : 0;
     this.overlayCooldown = keepIndex ? 0.08 : 0.2;
@@ -1762,172 +1831,209 @@ export class GameEngine {
     }
   }
 
-  private performPrimaryAction(): void {
+  private tryInteractOnly(): boolean {
     const p = this.player;
     const fx = p.gx + DIR_DX[p.dir];
     const fy = p.gy + DIR_DY[p.dir];
-
     const enemyInFront = this.findEnemyAt(fx, fy);
-    if (!enemyInFront && fx >= 0 && fy >= 0 && fx < this.floor.width && fy < this.floor.height) {
-      const tile = this.floor.tiles[fy][fx];
-      const key = `${fx},${fy}`;
-      if (tile === TileType.Door) {
-        if (!this.floor.doorOpening[key]) {
-          this.floor.doorOpening[key] = true;
-          audio.sfxDoor();
-          this.addFloat('OPENING', SCREEN_W / 2, 48, 2);
-        }
-        return;
+    if (enemyInFront || fx < 0 || fy < 0 || fx >= this.floor.width || fy >= this.floor.height) {
+      return false;
+    }
+    const tile = this.floor.tiles[fy][fx];
+    const key = `${fx},${fy}`;
+    if (tile === TileType.Door) {
+      if (!this.floor.doorOpening[key]) {
+        this.floor.doorOpening[key] = true;
+        audio.sfxDoor();
+        this.addFloat('OPENING', SCREEN_W / 2, 48, 2);
       }
-      if (tile === TileType.LockedDoor) {
-        if (this.floor.doorOpening[key]) return;
-        if (p.keys > 0) {
-          p.keys -= 1;
-          this.floor.doorOpening[key] = true;
-          audio.sfxKey();
-          this.addFloat('UNLOCKED!', SCREEN_W / 2, 46, 3);
-          this.emitHud();
-        } else {
-          audio.sfxBump();
-          this.addFloat('NEED KEY', SCREEN_W / 2, 48, 2);
-        }
-        return;
+      return true;
+    }
+    if (tile === TileType.LockedDoor) {
+      if (this.floor.doorOpening[key]) return true;
+      if (p.keys > 0) {
+        p.keys -= 1;
+        this.floor.doorOpening[key] = true;
+        audio.sfxKey();
+        this.addFloat('UNLOCKED!', SCREEN_W / 2, 46, 3);
+        this.emitHud();
+      } else {
+        audio.sfxBump();
+        this.addFloat('NEED KEY', SCREEN_W / 2, 48, 2);
       }
-      if (tile === TileType.Stairs) {
-        const bossAlive = this.floor.enemies.some((e) => e.isBoss && e.state !== 'dead');
-        if (bossAlive) {
-          audio.sfxBump();
-          this.addFloat('SLAY BOSS', SCREEN_W / 2, 48, 3);
-          return;
-        }
-        this.descendFloor();
-        return;
+      return true;
+    }
+    if (tile === TileType.Stairs) {
+      const bossAlive = this.floor.enemies.some((e) => e.isBoss && e.state !== 'dead');
+      if (bossAlive) {
+        audio.sfxBump();
+        this.addFloat('SLAY BOSS', SCREEN_W / 2, 48, 3);
+        return true;
       }
+      this.descendFloor();
+      return true;
+    }
 
-      const pr = this.findPropAt(fx, fy);
-      if (pr?.kind === 'merchant') { this.openShop(); return; }
-      if (
-        pr?.kind === 'npc_smith' ||
-        pr?.kind === 'npc_healer' ||
-        pr?.kind === 'npc_gambler' ||
-        pr?.kind === 'altar' ||
-        pr?.kind === 'lore_tablet'
-      ) {
-        this.openEncounter(pr);
-        return;
-      }
-      if (pr?.kind === 'lever') {
-        pr.kind = 'lever_on';
-        audio.sfxLever();
-        this.triggerGateLinks(fx, fy, 'CLICK!');
-        this.emitHud();
-        return;
-      }
-      if (pr?.kind === 'urn') {
-        const idx = this.floor.props.indexOf(pr);
-        if (idx >= 0) this.floor.props.splice(idx, 1);
-        p.attackTimer = p.attackDur;
-        p.recoil = 0.4;
-        audio.sfxUrn();
-        this.advanceQuest('smash_urns', 1);
-        this.shake(1.8, 0.14);
-        this.spawnParticles(SCREEN_W / 2, 54, 14, 2);
-        const roll = Math.random();
-        if (roll < 0.45) {
-          p.gold += 14;
-          if (p.gold >= 200) this.unlockAchievement('rich_raider');
-          this.addScore(40);
-          this.addFloat('+14G', SCREEN_W / 2, 44, 3);
-        } else if (roll < 0.65) {
-          p.potions += 1;
-          this.addFloat('+POTION', SCREEN_W / 2, 44, 3);
-        } else if (roll < 0.85) {
-          p.mp = p.maxMp;
-          this.addFloat('FULL MP!', SCREEN_W / 2, 44, 3);
-        } else {
-          // Cheeky ambush spider inside the urn!
-          const sp = scaleEnemyForRun(
-            makeEnemy('spider', fx, fy, this.floor.level),
-            this.player.difficulty,
-            this.player.mutator
-          );
-          sp.actionCooldown = 0.55;
-          this.floor.enemies.push(sp);
-          audio.sfxMimic();
-          this.addFloat('SPIDER!', SCREEN_W / 2, 40, 3);
-        }
-        this.emitHud();
-        return;
-      }
-      if (pr?.kind === 'chest') {
-        pr.kind = 'chest_open';
-        audio.sfxChest();
-        p.gold += 38;
-        this.addScore(120);
+    const pr = this.findPropAt(fx, fy);
+    if (pr?.kind === 'merchant') { this.openShop(); return true; }
+    if (
+      pr?.kind === 'npc_smith' ||
+      pr?.kind === 'npc_healer' ||
+      pr?.kind === 'npc_gambler' ||
+      pr?.kind === 'altar' ||
+      pr?.kind === 'lore_tablet'
+    ) {
+      this.openEncounter(pr);
+      return true;
+    }
+    if (pr?.kind === 'lever') {
+      pr.kind = 'lever_on';
+      audio.sfxLever();
+      this.triggerGateLinks(fx, fy, 'CLICK!');
+      this.emitHud();
+      return true;
+    }
+    if (pr?.kind === 'urn') {
+      const idx = this.floor.props.indexOf(pr);
+      if (idx >= 0) this.floor.props.splice(idx, 1);
+      p.attackTimer = p.attackDur;
+      p.recoil = 0.4;
+      audio.sfxUrn();
+      this.advanceQuest('smash_urns', 1);
+      this.shake(1.8, 0.14);
+      this.spawnParticles(SCREEN_W / 2, 54, 14, 2);
+      const roll = Math.random();
+      if (roll < 0.45) {
+        p.gold += 14;
         if (p.gold >= 200) this.unlockAchievement('rich_raider');
-        this.setMood('grin', 1.0);
-        this.spawnParticles(SCREEN_W / 2, 54, 14, 3);
-        this.presentUpgradeChoice();
-        return;
-      }
-      if (pr?.kind === 'mimic_chest') {
-        const idx = this.floor.props.indexOf(pr);
-        if (idx >= 0) this.floor.props.splice(idx, 1);
-        this.floor.enemies.push(
-          spawnMimicAt(fx, fy, this.floor.level, this.player.difficulty, this.player.mutator)
-        );
-        audio.sfxMimic();
-        this.shake(3.5, 0.28);
-        this.screenFlash = 0.7;
-        this.screenFlashShade = 3;
-        this.setMood('hit', 0.8);
-        this.addFloat('MIMIC!', SCREEN_W / 2, 34, 3);
-        return;
-      }
-      if (pr?.kind === 'shrine') {
-        pr.kind = 'shrine_used';
-        p.hp = p.maxHp;
+        this.addScore(40);
+        this.addFloat('+14G', SCREEN_W / 2, 44, 3);
+      } else if (roll < 0.65) {
+        p.potions += 1;
+        this.addFloat('+POTION', SCREEN_W / 2, 44, 3);
+      } else if (roll < 0.85) {
         p.mp = p.maxMp;
-        p.stamina = p.maxStamina;
-        p.poisonTimer = 0;
-        p.healFlash = 0.55;
-        this.setMood('grin', 1.0);
-        audio.sfxHeal();
-        this.addFloat('RESTORED!', SCREEN_W / 2, 38, 3);
-        this.spawnParticles(SCREEN_W / 2, 50, 16, 3);
-        this.emitHud();
+        this.addFloat('FULL MP!', SCREEN_W / 2, 44, 3);
+      } else {
+        const sp = scaleEnemyForRun(
+          makeEnemy('spider', fx, fy, this.floor.level),
+          this.player.difficulty,
+          this.player.mutator
+        );
+        sp.actionCooldown = 0.55;
+        this.floor.enemies.push(sp);
+        audio.sfxMimic();
+        this.addFloat('SPIDER!', SCREEN_W / 2, 40, 3);
+      }
+      this.emitHud();
+      return true;
+    }
+    if (pr?.kind === 'chest') {
+      pr.kind = 'chest_open';
+      audio.sfxChest();
+      p.gold += 38;
+      this.addScore(120);
+      if (p.gold >= 200) this.unlockAchievement('rich_raider');
+      this.setMood('grin', 1.0);
+      this.spawnParticles(SCREEN_W / 2, 54, 14, 3);
+      this.presentUpgradeChoice();
+      return true;
+    }
+    if (pr?.kind === 'mimic_chest') {
+      const idx = this.floor.props.indexOf(pr);
+      if (idx >= 0) this.floor.props.splice(idx, 1);
+      this.floor.enemies.push(
+        spawnMimicAt(fx, fy, this.floor.level, this.player.difficulty, this.player.mutator)
+      );
+      audio.sfxMimic();
+      this.shake(3.5, 0.28);
+      this.screenFlash = 0.7;
+      this.screenFlashShade = 3;
+      this.setMood('hit', 0.8);
+      this.addFloat('MIMIC!', SCREEN_W / 2, 34, 3);
+      return true;
+    }
+    if (pr?.kind === 'shrine') {
+      pr.kind = 'shrine_used';
+      p.hp = p.maxHp;
+      p.mp = p.maxMp;
+      p.stamina = p.maxStamina;
+      p.poisonTimer = 0;
+      p.healFlash = 0.55;
+      this.setMood('grin', 1.0);
+      audio.sfxHeal();
+      this.addFloat('RESTORED!', SCREEN_W / 2, 38, 3);
+      this.spawnParticles(SCREEN_W / 2, 50, 16, 3);
+      this.emitHud();
+      return true;
+    }
+    return false;
+  }
+
+  /** chargeTier: 0 = normal tap slash, 1 = partial charge cleave, 2 = full charge heavy special! */
+  private performPrimaryAction(chargeTier: 0 | 1 | 2 = 0): void {
+    const p = this.player;
+    const fx = p.gx + DIR_DX[p.dir];
+    const fy = p.gy + DIR_DY[p.dir];
+    const enemyInFront = this.findEnemyAt(fx, fy);
+
+    if (p.attackTimer > 0 && chargeTier === 0) return;
+    const stamCost = chargeTier === 2 ? 22 : chargeTier === 1 ? 16 : 13;
+    if (p.stamina < stamCost) {
+      if (chargeTier > 0 && p.stamina >= 13) {
+        chargeTier = 0;
+      } else {
+        audio.sfxBump();
         return;
       }
     }
 
-    if (p.attackTimer > 0) return;
-    if (p.stamina < 13) { audio.sfxBump(); return; }
-
-    p.stamina = Math.max(0, p.stamina - 13);
-    p.attackTimer = p.attackDur;
-    p.attackCombo = (p.attackCombo + 1) % 3;
-    p.recoil = 0.35;
-    audio.sfxSlash(p.attackCombo);
+    p.stamina = Math.max(0, p.stamina - (chargeTier === 2 ? 22 : chargeTier === 1 ? 16 : 13));
+    p.attackTimer = chargeTier === 2 ? p.attackDur * 1.45 : p.attackDur;
+    p.attackCombo = chargeTier > 0 ? 2 : (p.attackCombo + 1) % 3;
+    p.recoil = chargeTier === 2 ? 0.95 : chargeTier === 1 ? 0.6 : 0.35;
+    if (chargeTier === 2) {
+      p.heavySlashFlash = 0.42;
+      audio.sfxHeavySlash();
+    } else {
+      audio.sfxSlash(p.attackCombo);
+    }
 
     if (
       fx >= 0 && fy >= 0 && fx < this.floor.width && fy < this.floor.height &&
       this.floor.tiles[fy][fx] === TileType.Secret
     ) {
-      this.floor.tiles[fy][fx] = TileType.Empty;
-      this.floor.secretFound = true;
-      p.secrets += 1;
-      this.addScore(300);
-      this.save.totalSecrets += 1;
-      this.save.campShards += 5;
-      this.advanceQuest('crack_secrets', 1);
-      this.unlockAchievement('secret_finder');
-      revealAround(this.floor, fx, fy, 3);
-      audio.sfxSecret();
-      this.shake(3.0, 0.25);
-      this.spawnParticles(SCREEN_W / 2, 52, 18, 2);
-      this.addFloat('SECRET!', SCREEN_W / 2, 36, 3);
-      this.setMood('grin', 1.1);
-      this.emitHud();
+      const wKey = `${fx},${fy}`;
+      if (!this.floor.wallCracks) this.floor.wallCracks = {};
+      const nextHits = (this.floor.wallCracks[wKey] ?? 0) + (chargeTier === 2 ? 3 : chargeTier === 1 ? 2 : 1);
+      if (nextHits >= 3) {
+        delete this.floor.wallCracks[wKey];
+        this.floor.tiles[fy][fx] = TileType.Empty;
+        this.floor.secretFound = true;
+        p.secrets += 1;
+        this.addScore(300);
+        this.save.totalSecrets += 1;
+        this.save.campShards += 5;
+        writeSave(this.save);
+        this.advanceQuest('crack_secrets', 1);
+        this.unlockAchievement('secret_finder');
+        revealAround(this.floor, fx, fy, 3);
+        audio.sfxWallBreak();
+        audio.sfxSecret();
+        this.shake(3.8, 0.3);
+        this.screenFlash = 0.45;
+        this.screenFlashShade = 3;
+        this.spawnParticles(SCREEN_W / 2, 52, 24, 2);
+        this.addFloat('VAULT OPEN!', SCREEN_W / 2, 34, 3);
+        this.setMood('grin', 1.1);
+        this.emitHud();
+      } else {
+        this.floor.wallCracks[wKey] = nextHits;
+        audio.sfxWallCrack();
+        this.shake(2.0, 0.16);
+        this.spawnParticles(SCREEN_W / 2, 52, 12, 1);
+        this.addFloat(`CRACK ${nextHits}/3`, SCREEN_W / 2, 38, 2);
+      }
       return;
     }
 
@@ -1936,14 +2042,14 @@ export class GameEngine {
       const dx = proj.x - p.x;
       const dy = proj.y - p.y;
       const dist = Math.hypot(dx, dy);
-      if (dist < 1.6) {
+      if (dist < (chargeTier === 2 ? 2.1 : 1.6)) {
         const dot = (dx * DIR_DX[p.dir] + dy * DIR_DY[p.dir]) / Math.max(0.01, dist);
         if (dot < 0.2 && dist > 0.65) continue;
         proj.fromPlayer = true;
         proj.life = 2.0;
         proj.vx = DIR_DX[p.dir] * 6;
         proj.vy = DIR_DY[p.dir] * 6;
-        proj.dmg = p.atk + 6;
+        proj.dmg = p.atk + (chargeTier === 2 ? 12 : 6);
         audio.sfxParry();
         this.addFloat('DEFLECT!', SCREEN_W / 2, 38, 3);
         this.spawnParticles(SCREEN_W / 2, 48, 10, 3);
@@ -1951,46 +2057,79 @@ export class GameEngine {
       }
     }
 
-    if (enemyInFront) {
+    const executeHit = (target: Enemy, reachMult = 1.0) => {
       const isCrit =
-        enemyInFront.state === 'stagger' ||
-        enemyInFront.state === 'frozen' ||
+        chargeTier === 2 ||
+        target.state === 'stagger' ||
+        target.state === 'frozen' ||
         p.attackCombo === 2 ||
         Math.random() < p.critChance;
-      if (enemyInFront.state === 'frozen' && isCrit && p.attackCombo === 2) {
-        this.triggerElementalCombo(enemyInFront, 'shatter');
+      if (target.state === 'frozen' && (isCrit || chargeTier > 0)) {
+        this.triggerElementalCombo(target, 'shatter');
         return;
       }
-      const dmg = Math.round(p.atk * (isCrit ? 1.85 : 1.0));
-      if (p.passiveRelics.includes('ember_ring') && Math.random() < 0.35) {
-        enemyInFront.burnTimer = 3.5;
-        enemyInFront.burnTick = 0.9;
+      const mult =
+        chargeTier === 2 ? 2.6 : chargeTier === 1 ? 1.55 : isCrit ? 1.85 : 1.0;
+      const dmg = Math.round(p.atk * mult * reachMult);
+      if (p.passiveRelics.includes('ember_ring') && (chargeTier === 2 || Math.random() < 0.35)) {
+        target.burnTimer = 3.5;
+        target.burnTick = 0.9;
       }
-      if (p.weapon === 'frostaxe' && Math.random() < 0.28 && enemyInFront.state !== 'dead') {
-        enemyInFront.state = 'frozen';
-        enemyInFront.timer = 1.6;
+      if (p.weapon === 'frostaxe' && (chargeTier === 2 || Math.random() < 0.28) && target.state !== 'dead') {
+        target.state = 'frozen';
+        target.timer = chargeTier === 2 ? 2.2 : 1.6;
       }
       if (p.weapon === 'bloodfang' && isCrit && p.hp < p.maxHp) {
         p.hp = Math.min(p.maxHp, p.hp + 1);
         this.addFloat('LEECH +1', SCREEN_W / 2, 54, 3);
       }
-      this.damageEnemy(enemyInFront, dmg, isCrit);
+      this.damageEnemy(
+        target,
+        dmg,
+        isCrit,
+        false,
+        chargeTier === 2 ? `HEAVY ${dmg}!` : undefined
+      );
+      if (chargeTier === 2 && target.state !== 'dead') {
+        this.hitStop = 0.085;
+        this.shake(3.4, 0.24);
+        this.spawnParticles(SCREEN_W / 2, 46, 20, 3);
+        if (!target.isBoss && target.state !== 'frozen') {
+          target.state = 'stagger';
+          target.timer = 1.25;
+        }
+      }
       // Dual-wield offhand follow-up strike!
-      if (this.mode === 'PLAYING' && enemyInFront.state !== 'dead' && this.isDualWield()) {
+      if (this.mode === 'PLAYING' && target.state !== 'dead' && this.isDualWield()) {
         const offMult = p.offhand === 'dagger' ? 0.45 : 0.4;
         const offDmg = Math.max(2, Math.round(p.atk * offMult));
         if (p.offhand === 'torchblade') {
-          enemyInFront.burnTimer = 3.0;
-          enemyInFront.burnTick = 0.9;
+          target.burnTimer = 3.0;
+          target.burnTick = 0.9;
         }
-        this.damageEnemy(enemyInFront, offDmg, false, true, `OFF -${offDmg}`);
+        this.damageEnemy(target, offDmg, false, true, `OFF -${offDmg}`);
+      }
+    };
+
+    if (enemyInFront) {
+      executeHit(enemyInFront, 1.0);
+      // Full charge weapon art also cleaves enemies 1 tile behind if unobstructed!
+      if (
+        chargeTier === 2 &&
+        this.mode === 'PLAYING' &&
+        !isTileBlockingMove(this.floor, fx, fy)
+      ) {
+        const reach2 = this.findEnemyAt(fx + DIR_DX[p.dir], fy + DIR_DY[p.dir]);
+        if (reach2 && reach2 !== enemyInFront && reach2.state !== 'dead') {
+          executeHit(reach2, 0.75);
+        }
       }
     } else if (
-      (p.weapon === 'sunblade' || p.weapon === 'voidblade') &&
+      (chargeTier === 2 || p.weapon === 'sunblade' || p.weapon === 'voidblade') &&
       !isTileBlockingMove(this.floor, fx, fy)
     ) {
       const reach2 = this.findEnemyAt(fx + DIR_DX[p.dir], fy + DIR_DY[p.dir]);
-      if (reach2) this.damageEnemy(reach2, Math.round(p.atk * 0.85), false);
+      if (reach2) executeHit(reach2, chargeTier === 2 ? 0.9 : 0.85);
     }
   }
 
@@ -2232,6 +2371,7 @@ export class GameEngine {
       pool.push({ id: `relic:${lockedRelic}`, title: RELICS[lockedRelic].short, desc: 'PASSIVE RELIC', icon: 'shield' });
     }
 
+    this.resetCharge();
     this.choices = pool.sort(() => Math.random() - 0.5).slice(0, 2);
     this.choiceIndex = 0;
     this.overlayCooldown = 0.28;
@@ -2303,6 +2443,7 @@ export class GameEngine {
       this.player.blockActive = false;
       this.player.invulnTimer = 0.35;
       this.blockHeld = false;
+      this.resetCharge();
       this.addScore(200);
       this.player.hp = Math.min(this.player.maxHp, this.player.hp + 1);
       this.player.mp = this.player.maxMp;
@@ -2342,6 +2483,7 @@ export class GameEngine {
     this.mode = 'VICTORY';
     this.overlayCooldown = 0.35;
     this.blockHeld = false;
+    this.resetCharge();
     this.player.blockActive = false;
     this.projectiles = [];
     this.victoryChoice = 0;
@@ -2358,6 +2500,7 @@ export class GameEngine {
     this.mode = 'GAME_OVER';
     this.overlayCooldown = 0.35;
     this.blockHeld = false;
+    this.resetCharge();
     this.player.blockActive = false;
     this.projectiles = [];
     this.updateSave(false);
@@ -2455,6 +2598,22 @@ export class GameEngine {
     p.recoil = Math.max(0, p.recoil - dt * 4.5);
 
     if (p.attackTimer > 0) p.attackTimer = Math.max(0, p.attackTimer - dt);
+    if (p.heavySlashFlash > 0) p.heavySlashFlash = Math.max(0, p.heavySlashFlash - dt * 2.4);
+    if (this.aHeld && p.attackTimer <= 0 && !p.blockActive) {
+      this.chargeTime += dt;
+      if (this.chargeTime >= 0.2) {
+        p.chargeRatio = Math.min(1, (this.chargeTime - 0.2) / 0.58);
+        if (p.chargeRatio >= 1 && !this.chargeNotified) {
+          this.chargeNotified = true;
+          p.chargeReady = true;
+          audio.sfxChargeReady();
+          this.spawnParticles(SCREEN_W / 2 + 34, VIEW_H - 22, 10, 3);
+        }
+      }
+    } else if (!this.aHeld) {
+      p.chargeRatio = 0;
+      p.chargeReady = false;
+    }
     if (p.spellCooldown > 0) p.spellCooldown = Math.max(0, p.spellCooldown - dt);
     if (p.castFlash > 0) p.castFlash = Math.max(0, p.castFlash - dt * 2.8);
     if (p.blockTimer > 0) p.blockTimer = Math.max(0, p.blockTimer - dt);
@@ -2676,11 +2835,12 @@ export class GameEngine {
       e.actionCooldown = e.speed * 0.85;
     }
 
-    const hasLivingFloorBoss = this.floor.enemies.some((e) => e.isBoss && e.state !== 'dead');
+    const liveBoss = this.floor.enemies.find((e) => e.isBoss && e.state !== 'dead');
     audio.setMusicMood(
       this.floor.level,
-      bossActive || (hasLivingFloorBoss && (this.floor.level === 5 || this.floor.level === 10)),
-      this.floor.biome
+      bossActive || (Boolean(liveBoss) && (this.floor.level === 5 || this.floor.level === 10)),
+      this.floor.biome,
+      liveBoss?.phase ?? 1
     );
 
     for (let i = this.projectiles.length - 1; i >= 0; i--) {

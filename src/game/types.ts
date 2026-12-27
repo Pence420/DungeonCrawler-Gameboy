@@ -20,68 +20,68 @@ export interface Palette {
 export const PALETTES: Record<PaletteId, Palette> = {
   dmg: {
     id: 'dmg',
-    name: 'DMG-01 Olive',
+    name: 'Soft Olive',
     short: 'DMG',
     colors: [
-      [15, 56, 15],
-      [48, 98, 48],
-      [139, 172, 15],
-      [155, 188, 15],
+      [26, 38, 30],
+      [62, 86, 66],
+      [130, 152, 112],
+      [194, 206, 168],
     ],
-    hex: ['#0f380f', '#306230', '#8bac0f', '#9bbc0f'],
-    led: '#d92f2f',
+    hex: ['#1a261e', '#3e5642', '#829870', '#c2cea8'],
+    led: '#c9504a',
   },
   pocket: {
     id: 'pocket',
-    name: 'Pocket Silver',
+    name: 'Warm Silver',
     short: 'PKT',
     colors: [
-      [22, 24, 26],
-      [82, 86, 90],
-      [166, 170, 172],
-      [228, 231, 228],
+      [28, 30, 35],
+      [78, 83, 90],
+      [148, 154, 158],
+      [212, 215, 210],
     ],
-    hex: ['#16181a', '#52565a', '#a6aaac', '#e4e7e4'],
-    led: '#e03e3e',
+    hex: ['#1c1e23', '#4e535a', '#949a9e', '#d4d7d2'],
+    led: '#cf5353',
   },
   light: {
     id: 'light',
-    name: 'Aqua Backlight',
+    name: 'Muted Teal',
     short: 'LGT',
     colors: [
-      [7, 36, 36],
-      [22, 89, 84],
-      [76, 179, 163],
-      [188, 242, 232],
+      [20, 38, 42],
+      [44, 86, 92],
+      [104, 154, 152],
+      [186, 216, 210],
     ],
-    hex: ['#072424', '#165954', '#4cb3a3', '#bcf2e8'],
-    led: '#3ee8b5',
+    hex: ['#14262a', '#2c565c', '#689a98', '#bad8d2'],
+    led: '#58c4a6',
   },
   amber: {
     id: 'amber',
-    name: 'Amber Phosphor',
+    name: 'Soft Sepia',
     short: 'AMB',
     colors: [
-      [26, 14, 4],
-      [98, 52, 8],
-      [199, 122, 12],
-      [255, 212, 82],
+      [34, 25, 18],
+      [90, 65, 42],
+      [164, 124, 74],
+      [220, 194, 146],
     ],
-    hex: ['#1a0e04', '#623408', '#c77a0c', '#ffd452'],
-    led: '#ff9d1c',
+    hex: ['#221912', '#5a412a', '#a47c4a', '#dcc292'],
+    led: '#d99043',
   },
   blood: {
     id: 'blood',
-    name: 'Blood Moon',
+    name: 'Dusty Wine',
     short: 'BLD',
     colors: [
-      [24, 8, 14],
-      [82, 22, 38],
-      [168, 56, 76],
-      [242, 192, 190],
+      [34, 20, 25],
+      [86, 48, 59],
+      [156, 98, 108],
+      [216, 180, 179],
     ],
-    hex: ['#18080e', '#521626', '#a8384c', '#f2c0be'],
-    led: '#ff2b55',
+    hex: ['#221419', '#56303b', '#9c626c', '#d8b4b3'],
+    led: '#d15a6c',
   },
 };
 
@@ -476,6 +476,8 @@ export interface FloorData {
   trapTimers: Record<string, number>;
   /** Maps lever/plate "x,y" to list of gate "gx,gy" coordinates */
   gateLinks: Record<string, string[]>;
+  /** Tracks chipped hits (1..2) on breakable secret cracked walls */
+  wallCracks: Record<string, number>;
 }
 
 export type WeaponKind =
@@ -586,6 +588,9 @@ export interface PlayerState {
   combosHit: number;
   floorCurseSpeed: number;
   altarPacts: number;
+  chargeRatio: number;
+  chargeReady: boolean;
+  heavySlashFlash: number;
 }
 
 export type AchievementId =

@@ -13,6 +13,7 @@ class ChiptuneAudio {
   private trackOverride: MusicTrackId = 'auto';
   private isPlayingMusic = false;
   private bossMode = false;
+  private bossPhase = 1;
   private floorLevel = 1;
   private biome: BiomeId = 'moss';
 
@@ -77,10 +78,11 @@ class ChiptuneAudio {
     }
   }
 
-  public setMusicMood(floor: number, boss: boolean, biome: BiomeId = 'moss'): void {
+  public setMusicMood(floor: number, boss: boolean, biome: BiomeId = 'moss', bossPhase = 1): void {
     this.floorLevel = floor;
     this.bossMode = boss;
     this.biome = biome;
+    this.bossPhase = bossPhase >= 2 ? 2 : 1;
   }
 
   public startMusic(): void {
@@ -100,16 +102,16 @@ class ChiptuneAudio {
               ? 'ash'
               : this.biome;
       const tempoMs = effectiveBoss
-        ? 126
+        ? this.bossPhase === 2 ? 106 : 126
         : effectiveBiome === 'cistern' || effectiveBiome === 'frost'
-          ? 186
+          ? 182
           : effectiveBiome === 'ash' || effectiveBiome === 'storm'
-            ? 144
+            ? 142
             : effectiveBiome === 'clock'
-              ? 152
+              ? 150
               : effectiveBiome === 'void'
-                ? 138
-                : 168;
+                ? 136
+                : 164;
       this.playMusicStep();
       this.step = (this.step + 1) % 32;
       this.musicTimer = window.setTimeout(tick, tempoMs);
@@ -268,18 +270,35 @@ class ChiptuneAudio {
     const rootShift = shiftMap[effectiveBiome] ?? (this.floorLevel >= 4 ? -2 : 0);
 
     if (effectiveBoss) {
-      const bass = [
-        45, 0, 45, 52, 45, 0, 48, 0, 41, 0, 41, 48, 43, 0, 43, 47,
-        45, 0, 45, 52, 45, 55, 52, 48, 44, 0, 44, 52, 47, 50, 47, 44,
-      ];
+      const p2 = this.bossPhase === 2;
+      const bass = p2
+        ? [
+            45, 45, 52, 45, 48, 45, 51, 45, 41, 41, 48, 41, 43, 43, 47, 44,
+            45, 45, 52, 55, 48, 52, 51, 48, 44, 44, 52, 44, 47, 50, 52, 44,
+          ]
+        : [
+            45, 0, 45, 52, 45, 0, 48, 0, 41, 0, 41, 48, 43, 0, 43, 47,
+            45, 0, 45, 52, 45, 55, 52, 48, 44, 0, 44, 52, 47, 50, 47, 44,
+          ];
       const lead = [
         69, 0, 72, 71, 69, 0, 64, 67, 65, 0, 69, 67, 64, 0, 62, 60,
         69, 72, 76, 72, 74, 72, 71, 69, 68, 0, 71, 74, 76, 0, 71, 68,
       ];
-      if (bass[s] > 0) this.tone('triangle', this.mtof(bass[s]), null, 0.11, 0.22);
-      if (lead[s] > 0) this.tone('square', this.mtof(lead[s]), null, 0.10, 0.085);
-      if (s % 4 === 0) this.noise(0.06, 0.08, 1200);
-      else if (s % 2 === 1) this.noise(0.025, 0.035, 3200);
+      const harmony = [
+        64, 0, 69, 0, 64, 0, 60, 0, 60, 0, 65, 0, 59, 0, 56, 0,
+        64, 0, 72, 0, 68, 0, 64, 0, 62, 0, 68, 0, 71, 0, 68, 0,
+      ];
+      if (bass[s] > 0) this.tone(p2 ? 'sawtooth' : 'triangle', this.mtof(bass[s]), null, p2 ? 0.08 : 0.11, p2 ? 0.13 : 0.22);
+      if (lead[s] > 0) this.tone('square', this.mtof(lead[s] + (p2 ? 12 : 0)), null, p2 ? 0.085 : 0.1, p2 ? 0.065 : 0.085);
+      if (p2 && harmony[s] > 0) this.tone('triangle', this.mtof(harmony[s]), null, 0.09, 0.1);
+      if (s % 4 === 0) {
+        this.tone('triangle', 120, 44, 0.07, p2 ? 0.2 : 0.13);
+        this.noise(0.06, p2 ? 0.1 : 0.08, 1200);
+      } else if (p2 && s % 4 === 2) {
+        this.noise(0.055, 0.07, 1900);
+      } else if (s % 2 === 1) {
+        this.noise(0.025, p2 ? 0.048 : 0.035, 3200);
+      }
       return;
     }
 
@@ -295,10 +314,16 @@ class ChiptuneAudio {
       0, 0, 0, 0, 74, 0, 72, 69, 0, 0, 67, 69, 70, 0, 69, 0,
       0, 0, 0, 0, 76, 0, 74, 72, 0, 0, 69, 67, 65, 0, 64, 0,
     ];
+    const counter = [
+      57, 0, 0, 62, 0, 0, 60, 0, 55, 0, 0, 60, 0, 0, 57, 0,
+      53, 0, 0, 58, 0, 0, 55, 0, 52, 0, 0, 57, 0, 0, 55, 0,
+    ];
 
     if (bass[s] > 0) this.tone('triangle', this.mtof(bass[s] + rootShift), null, 0.24, 0.16);
+    else if (s % 4 === 2 && bass[s - 2] > 0) this.tone('triangle', this.mtof(bass[s - 2] + rootShift + 12), null, 0.09, 0.075);
     if (arp[s] > 0) this.tone(airyArp ? 'triangle' : 'square', this.mtof(arp[s] + rootShift), null, 0.09, 0.045);
     if (lead[s] > 0) this.tone('square', this.mtof(lead[s] + rootShift), null, 0.22, 0.055);
+    if (s >= 16 && counter[s] > 0) this.tone('triangle', this.mtof(counter[s] + rootShift), null, 0.18, 0.07);
     if (s % 8 === 0) this.noise(0.05, 0.03, 1800);
     if (s % 8 === 4) this.noise(0.03, 0.02, 3500);
   }
@@ -333,6 +358,28 @@ class ChiptuneAudio {
     const pitch = 680 + combo * 110;
     this.noise(0.09, 0.16, 1200);
     this.tone('sawtooth', pitch, 180, 0.09, 0.14);
+  }
+
+  public sfxChargeReady(): void {
+    this.tone('triangle', 660, 1320, 0.09, 0.16);
+    this.tone('square', 1320, 1760, 0.11, 0.12, 0.05);
+  }
+
+  public sfxHeavySlash(): void {
+    this.noise(0.18, 0.24, 650);
+    this.tone('sawtooth', 920, 95, 0.18, 0.22);
+    this.tone('square', 480, 72, 0.2, 0.18, 0.02);
+  }
+
+  public sfxWallCrack(): void {
+    this.noise(0.14, 0.2, 480);
+    this.tone('triangle', 150, 62, 0.12, 0.22);
+  }
+
+  public sfxWallBreak(): void {
+    this.noise(0.28, 0.28, 320);
+    this.tone('sawtooth', 140, 46, 0.24, 0.24);
+    this.tone('square', 520, 780, 0.09, 0.12, 0.08);
   }
 
   public sfxHit(crit = false): void {

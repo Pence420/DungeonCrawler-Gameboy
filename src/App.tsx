@@ -4,12 +4,15 @@ import {
   BookOpen,
   Flame,
   Frame,
+  Gamepad2,
   Ghost,
   Grid3X3,
   Map as MapIcon,
   Maximize2,
   Minimize2,
+  Monitor,
   Save,
+  Smartphone,
   Sparkles,
   Volume2,
   VolumeX,
@@ -104,6 +107,13 @@ function formatTime(sec: number): string {
   return `${m}:${r.toString().padStart(2, '0')}`;
 }
 
+function computeAdaptiveWidth(isScreenOnly: boolean): number {
+  if (!isScreenOnly || typeof window === 'undefined') return SCREEN_W;
+  const aspect = Math.max(SCREEN_W / SCREEN_H, window.innerWidth / Math.max(1, window.innerHeight));
+  const raw = Math.round((SCREEN_H * aspect) / 2) * 2;
+  return Math.max(SCREEN_W, Math.min(288, raw));
+}
+
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
@@ -128,7 +138,28 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(0.65);
   const [trackId, setTrackId] = useState<MusicTrackId>('auto');
-  const [screenOnly, setScreenOnly] = useState(false);
+  const [screenOnly, setScreenOnly] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mosscrypt_screen_only') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [wideW, setWideW] = useState<number>(() => {
+    try {
+      return computeAdaptiveWidth(localStorage.getItem('mosscrypt_screen_only') === '1');
+    } catch {
+      return SCREEN_W;
+    }
+  });
+  const [showTouchPad, setShowTouchPad] = useState<boolean>(() => {
+    try {
+      return window.matchMedia('(pointer: coarse)').matches;
+    } catch {
+      return false;
+    }
+  });
+  const [isBrowserFs, setIsBrowserFs] = useState(false);
   const [codexOpen, setCodexOpen] = useState(false);
   const [campOpen, setCampOpen] = useState(false);
   const [savesOpen, setSavesOpen] = useState(false);
@@ -156,10 +187,30 @@ export default function App() {
 
   useEffect(() => {
     const canvas = canvasRef.current;
+    const nextW = computeAdaptiveWidth(screenOnly);
+    setWideW(nextW);
     if (canvas && engineRef.current) {
       engineRef.current.setCanvas(canvas);
+      engineRef.current.setViewportWidth(nextW);
     }
   }, [screenOnly]);
+
+  useEffect(() => {
+    const syncViewport = () => {
+      setIsBrowserFs(Boolean(document.fullscreenElement));
+      setWideW(computeAdaptiveWidth(screenOnly));
+    };
+    document.addEventListener('fullscreenchange', syncViewport);
+    window.addEventListener('resize', syncViewport);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncViewport);
+      window.removeEventListener('resize', syncViewport);
+    };
+  }, [screenOnly]);
+
+  useEffect(() => {
+    engineRef.current?.setViewportWidth(wideW);
+  }, [wideW]);
 
   useEffect(() => {
     engineRef.current?.setGhosting(ghosting);
@@ -194,6 +245,32 @@ export default function App() {
   const handlePaletteSelect = useCallback((id: PaletteId) => {
     setPaletteId(id);
     engineRef.current?.setPalette(id);
+  }, []);
+
+  const handleCyclePalette = useCallback(() => {
+    const idx = PALETTE_ORDER.indexOf(paletteId);
+    const next = PALETTE_ORDER[(idx + 1) % PALETTE_ORDER.length];
+    handlePaletteSelect(next);
+  }, [paletteId, handlePaletteSelect]);
+
+  const handleSetScreenOnly = useCallback((next: boolean) => {
+    setScreenOnly(next);
+    try {
+      localStorage.setItem('mosscrypt_screen_only', next ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    if (!next && document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  }, []);
+
+  const handleToggleBrowserFullscreen = useCallback(() => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    } else {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    }
   }, []);
 
   const handleBtnDown = useCallback((btn: VirtualButton) => {
@@ -312,6 +389,22 @@ export default function App() {
         setShowMinimap((v) => !v);
         return;
       }
+      if (k === 'g') {
+        e.preventDefault();
+        setScreenOnly((prev) => {
+          const next = !prev;
+          try {
+            localStorage.setItem('mosscrypt_screen_only', next ? '1' : '0');
+          } catch {
+            // ignore
+          }
+          if (!next && document.fullscreenElement) {
+            document.exitFullscreen?.().catch(() => {});
+          }
+          return next;
+        });
+        return;
+      }
       const btn = keyToBtn(e.key);
       if (!btn) return;
       e.preventDefault();
@@ -327,6 +420,7 @@ export default function App() {
 
     const onBlur = () => {
       setPressedBtn(null);
+      engineRef.current?.handleButtonUp('a');
       engineRef.current?.handleButtonUp('b');
     };
 
@@ -368,18 +462,25 @@ export default function App() {
       }}
     >
       {screenOnly ? (
-        <div className="fixed inset-0 z-40 flex flex-col items-center justify-center bg-[#0c0d10] p-3">
+        <div
+          className="fixed inset-0 z-40 flex flex-col items-center justify-center p-2 sm:p-4 transition-colors duration-300"
+          style={{
+            background: `radial-gradient(circle at 50% 45%, ${pal.hex[1]}22 0%, #101114 62%, #0a0b0d 100%)`,
+          }}
+        >
           <div
-            className="relative flex items-center justify-center overflow-hidden rounded-sm shadow-2xl"
+            className="relative flex items-center justify-center overflow-hidden rounded-[3px] shadow-2xl"
             style={{
-              height: 'min(92dvh, 92vw * 0.9)',
-              aspectRatio: '160 / 144',
+              width: `min(98vw, calc(96dvh * ${wideW} / ${SCREEN_H}))`,
+              maxHeight: '96dvh',
+              aspectRatio: `${wideW} / ${SCREEN_H}`,
               backgroundColor: pal.hex[0],
+              boxShadow: `0 0 0 1px ${pal.hex[1]}55, 0 24px 60px rgba(0,0,0,0.6)`,
             }}
           >
             <canvas
               ref={canvasRef}
-              width={SCREEN_W}
+              width={wideW}
               height={SCREEN_H}
               className="pixelated block h-full w-full"
             />
@@ -387,61 +488,234 @@ export default function App() {
               <div className="gb-dotmatrix pointer-events-none absolute inset-0" />
             )}
           </div>
-          <div className="fixed top-4 right-4 flex items-center gap-2">
+
+          {/* Top-right compact screen controls */}
+          <div className="fixed top-3 right-3 flex flex-wrap justify-end items-center gap-1.5 sm:top-4 sm:right-4 sm:gap-2">
+            <button
+              type="button"
+              onClick={handleCyclePalette}
+              title={isId ? 'Ganti palet warna' : 'Cycle palette'}
+              className="flex h-8 items-center gap-1.5 rounded-md bg-white/10 px-2.5 text-[11px] font-medium text-[#ecebe6] hover:bg-white/20 transition-colors cursor-pointer sm:h-9 sm:px-3 sm:text-xs"
+            >
+              <span
+                className="h-2.5 w-2.5 rounded-[2px] border border-black/40"
+                style={{ backgroundColor: pal.hex[2] }}
+              />
+              <span className="hidden sm:inline">{pal.short}</span>
+            </button>
             <button
               type="button"
               onClick={() => setShowMinimap((v) => !v)}
-              className={`flex h-9 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors cursor-pointer ${
+              className={`flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[11px] font-medium transition-colors cursor-pointer sm:h-9 sm:px-3 sm:text-xs ${
                 showMinimap
                   ? 'bg-white/20 text-[#f5f4ef]'
                   : 'bg-white/10 text-[#b4b3ab] hover:bg-white/20'
               }`}
             >
               <MapIcon className="h-3.5 w-3.5" />
-              <span>Mini</span>
+              <span className="hidden sm:inline">Mini</span>
             </button>
             <button
               type="button"
               onClick={() => setDotMatrix((v) => !v)}
-              className="flex h-9 items-center gap-1.5 rounded-md bg-white/10 px-3 text-xs font-medium text-[#ecebe6] hover:bg-white/20 transition-colors cursor-pointer"
+              className={`flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[11px] font-medium transition-colors cursor-pointer sm:h-9 sm:px-3 sm:text-xs ${
+                dotMatrix
+                  ? 'bg-white/20 text-[#f5f4ef]'
+                  : 'bg-white/10 text-[#b4b3ab] hover:bg-white/20'
+              }`}
             >
               <Grid3X3 className="h-3.5 w-3.5" />
-              <span>Grid</span>
+              <span className="hidden sm:inline">Grid</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowTouchPad((v) => !v)}
+              title={isId ? 'Tombol sentuh' : 'Touch pad'}
+              className={`flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[11px] font-medium transition-colors cursor-pointer sm:h-9 sm:px-3 sm:text-xs ${
+                showTouchPad
+                  ? 'bg-white/20 text-[#f5f4ef]'
+                  : 'bg-white/10 text-[#b4b3ab] hover:bg-white/20'
+              }`}
+            >
+              <Gamepad2 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Pad</span>
             </button>
             <button
               type="button"
               onClick={handleToggleMute}
-              className="flex h-9 w-9 items-center justify-center rounded-md bg-white/10 text-[#ecebe6] hover:bg-white/20 transition-colors cursor-pointer"
+              className="flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-[#ecebe6] hover:bg-white/20 transition-colors cursor-pointer sm:h-9 sm:w-9"
               aria-label={muted ? 'Unmute audio' : 'Mute audio'}
             >
               {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
             </button>
             <button
               type="button"
-              onClick={() => setScreenOnly(false)}
-              className="flex h-9 items-center gap-1.5 rounded-md bg-white/10 px-3 text-xs font-medium text-[#ecebe6] hover:bg-white/20 transition-colors cursor-pointer"
+              onClick={handleToggleBrowserFullscreen}
+              title={isId ? 'Layar penuh browser' : 'Browser fullscreen'}
+              className="flex h-8 items-center gap-1.5 rounded-md bg-white/10 px-2.5 text-[11px] font-medium text-[#ecebe6] hover:bg-white/20 transition-colors cursor-pointer sm:h-9 sm:px-3 sm:text-xs"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{isBrowserFs ? 'Exit' : 'Full'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSetScreenOnly(false)}
+              title={isId ? 'Kembali ke bodi Game Boy (G)' : 'Back to Game Boy shell (G)'}
+              className="flex h-8 items-center gap-1.5 rounded-md bg-white/18 px-2.5 text-[11px] font-medium text-[#f5f4ef] hover:bg-white/28 transition-colors cursor-pointer sm:h-9 sm:px-3 sm:text-xs"
             >
               <Minimize2 className="h-3.5 w-3.5" />
               <span>Shell</span>
             </button>
           </div>
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              handleCastSpell();
-            }}
-            disabled={!canCast}
-            aria-label={`Cast ${activeSpell.name}`}
-            className={`fixed right-5 bottom-5 flex h-11 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold shadow-lg transition-all cursor-pointer whitespace-nowrap ${
-              canCast
-                ? 'bg-[#f2f1ec]/90 text-[#15161a] hover:bg-[#f2f1ec] active:scale-95'
-                : 'bg-white/10 text-white/45 cursor-not-allowed'
+
+          {/* Optional translucent touch controls for mobile/tablet screen-only play */}
+          {showTouchPad && (
+            <>
+              <div className="fixed bottom-4 left-4 grid grid-cols-3 gap-1 select-none touch-none">
+                <div />
+                <button
+                  type="button"
+                  onPointerDown={(e) => { e.preventDefault(); handleBtnDown('up'); }}
+                  onPointerUp={() => handleBtnUp('up')}
+                  onPointerLeave={() => handleBtnUp('up')}
+                  onPointerCancel={() => handleBtnUp('up')}
+                  aria-label="Up"
+                  className="flex h-12 w-12 items-center justify-center rounded-md bg-white/12 text-sm font-bold text-white/85 active:bg-white/28"
+                >
+                  ▲
+                </button>
+                <div />
+                <button
+                  type="button"
+                  onPointerDown={(e) => { e.preventDefault(); handleBtnDown('left'); }}
+                  onPointerUp={() => handleBtnUp('left')}
+                  onPointerLeave={() => handleBtnUp('left')}
+                  onPointerCancel={() => handleBtnUp('left')}
+                  aria-label="Left"
+                  className="flex h-12 w-12 items-center justify-center rounded-md bg-white/12 text-sm font-bold text-white/85 active:bg-white/28"
+                >
+                  ◀
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={(e) => { e.preventDefault(); handleBtnDown('down'); }}
+                  onPointerUp={() => handleBtnUp('down')}
+                  onPointerLeave={() => handleBtnUp('down')}
+                  onPointerCancel={() => handleBtnUp('down')}
+                  aria-label="Down"
+                  className="flex h-12 w-12 items-center justify-center rounded-md bg-white/12 text-sm font-bold text-white/85 active:bg-white/28"
+                >
+                  ▼
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={(e) => { e.preventDefault(); handleBtnDown('right'); }}
+                  onPointerUp={() => handleBtnUp('right')}
+                  onPointerLeave={() => handleBtnUp('right')}
+                  onPointerCancel={() => handleBtnUp('right')}
+                  aria-label="Right"
+                  className="flex h-12 w-12 items-center justify-center rounded-md bg-white/12 text-sm font-bold text-white/85 active:bg-white/28"
+                >
+                  ▶
+                </button>
+              </div>
+              <div className="fixed bottom-4 right-4 flex flex-col items-end gap-2 select-none touch-none">
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onPointerDown={(e) => { e.preventDefault(); handleBtnDown('select'); }}
+                    onPointerUp={() => handleBtnUp('select')}
+                    onPointerLeave={() => handleBtnUp('select')}
+                    className="rounded-md bg-white/10 px-2.5 py-1 text-[10px] font-semibold text-white/80 active:bg-white/25"
+                  >
+                    MAP
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => { e.preventDefault(); handleBtnDown('start'); }}
+                    onPointerUp={() => handleBtnUp('start')}
+                    onPointerLeave={() => handleBtnUp('start')}
+                    className="rounded-md bg-white/10 px-2.5 py-1 text-[10px] font-semibold text-white/80 active:bg-white/25"
+                  >
+                    OK
+                  </button>
+                </div>
+                <div className="flex gap-2.5">
+                  <button
+                    type="button"
+                    onPointerDown={(e) => { e.preventDefault(); handleBtnDown('b'); }}
+                    onPointerUp={() => handleBtnUp('b')}
+                    onPointerLeave={() => handleBtnUp('b')}
+                    onPointerCancel={() => handleBtnUp('b')}
+                    className="flex h-12 w-12 items-center justify-center rounded-full bg-white/15 text-xs font-bold text-white/90 active:bg-white/30"
+                  >
+                    B
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => { e.preventDefault(); handleBtnDown('a'); }}
+                    onPointerUp={() => handleBtnUp('a')}
+                    onPointerLeave={() => handleBtnUp('a')}
+                    onPointerCancel={() => handleBtnUp('a')}
+                    className="flex h-12 w-12 items-center justify-center rounded-full bg-white/22 text-xs font-bold text-white active:bg-white/38"
+                  >
+                    A
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* Quick Spell & Potion pills (shifted up if touch pad visible) */}
+          <div
+            className={`fixed right-4 flex items-center gap-2 ${
+              showTouchPad ? 'bottom-32' : 'bottom-4'
             }`}
           >
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>{activeSpell.short}</span>
-          </button>
+            {hud.mode === 'PLAYING' && hud.potions > 0 && (
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  handleUsePotion();
+                }}
+                disabled={hud.hp >= hud.maxHp && !hud.poisoned}
+                className="flex h-9 items-center gap-1 rounded-full bg-white/12 px-3 text-[11px] font-medium text-[#ecebe6] hover:bg-white/22 disabled:opacity-35 cursor-pointer"
+              >
+                <span>Pot {hud.potions}</span>
+              </button>
+            )}
+            {hud.spellsUnlocked.length > 1 && (
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  handleCycleSpell();
+                }}
+                aria-label={isId ? 'Ganti sihir' : 'Swap spell'}
+                className="flex h-9 items-center rounded-full bg-white/12 px-2.5 text-[11px] font-medium text-[#ecebe6] hover:bg-white/22 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {isId ? 'Ganti' : 'Swap'}
+              </button>
+            )}
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                handleCastSpell();
+              }}
+              disabled={!canCast}
+              aria-label={`Cast ${activeSpell.name}`}
+              className={`flex h-9 items-center gap-1.5 rounded-full px-3 text-[11px] font-semibold shadow-lg transition-all cursor-pointer whitespace-nowrap ${
+                canCast
+                  ? 'bg-[#f2f1ec]/90 text-[#15161a] hover:bg-[#f2f1ec] active:scale-95'
+                  : 'bg-white/10 text-white/45 cursor-not-allowed'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>{activeSpell.short}</span>
+            </button>
+          </div>
         </div>
       ) : (
         <main className="mx-auto grid w-full max-w-[1160px] grid-cols-1 items-center gap-8 lg:grid-cols-[1fr_auto_1fr]">
@@ -454,6 +728,30 @@ export default function App() {
               <p className="text-xs text-[#9c9ba3]">
                 {isId ? 'Dungeon crawler 160×144 · B1–B10 & Endless' : 'Dungeon crawler 160×144 · B1–B10 & Endless'}
               </p>
+            </div>
+
+            <div className="w-full max-w-[235px] border-t border-white/10 pt-4 space-y-2">
+              <div className="text-[11px] font-medium text-[#8b8a93]">
+                {isId ? 'Mode tampilan' : 'Display mode'}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleSetScreenOnly(false)}
+                  className="flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-white/16 px-2.5 py-1.5 text-[11px] font-medium text-[#f5f4ef] ring-1 ring-white/35 cursor-pointer"
+                >
+                  <Smartphone className="h-3.5 w-3.5" />
+                  <span>Handheld</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSetScreenOnly(true)}
+                  className="flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-white/[0.06] px-2.5 py-1.5 text-[11px] font-medium text-[#c9c8c0] hover:bg-white/14 hover:text-[#f5f4ef] transition-colors cursor-pointer"
+                >
+                  <Monitor className="h-3.5 w-3.5" />
+                  <span>{isId ? 'Layar saja' : 'Screen only'}</span>
+                </button>
+              </div>
             </div>
 
             <div className="w-full max-w-[235px] border-t border-white/10 pt-4 space-y-2.5">
@@ -661,15 +959,20 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setScreenOnly(true)}
+                onClick={() => handleSetScreenOnly(true)}
                 className="flex items-center gap-1.5 rounded-md bg-white/[0.06] px-2.5 py-1.5 text-xs font-medium text-[#dddcd6] hover:bg-white/12 transition-colors cursor-pointer"
               >
                 <Maximize2 className="h-3.5 w-3.5" />
-                <span>Zoom</span>
+                <span>{isId ? 'Penuh' : 'Full'}</span>
               </button>
               <button
                 type="button"
-                onClick={() => setCampOpen(true)}
+                onClick={() => {
+                  engineRef.current?.handleButtonUp('a');
+                  engineRef.current?.handleButtonUp('b');
+                  setPressedBtn(null);
+                  setCampOpen(true);
+                }}
                 className="flex items-center gap-1.5 rounded-md bg-white/[0.08] px-2.5 py-1.5 text-xs font-medium text-[#f2f1ec] hover:bg-white/15 transition-colors cursor-pointer"
               >
                 <Flame className="h-3.5 w-3.5 text-[#e0b86b]" />
@@ -677,7 +980,12 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setSavesOpen(true)}
+                onClick={() => {
+                  engineRef.current?.handleButtonUp('a');
+                  engineRef.current?.handleButtonUp('b');
+                  setPressedBtn(null);
+                  setSavesOpen(true);
+                }}
                 className="flex items-center gap-1.5 rounded-md bg-white/[0.08] px-2.5 py-1.5 text-xs font-medium text-[#f2f1ec] hover:bg-white/15 transition-colors cursor-pointer"
               >
                 <Save className="h-3.5 w-3.5" />
@@ -685,7 +993,12 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setCodexOpen(true)}
+                onClick={() => {
+                  engineRef.current?.handleButtonUp('a');
+                  engineRef.current?.handleButtonUp('b');
+                  setPressedBtn(null);
+                  setCodexOpen(true);
+                }}
                 className="flex items-center gap-1.5 rounded-md bg-white/[0.08] px-2.5 py-1.5 text-xs font-medium text-[#f2f1ec] hover:bg-white/15 transition-colors cursor-pointer"
               >
                 <BookOpen className="h-3.5 w-3.5" />
@@ -738,6 +1051,10 @@ export default function App() {
                 <span className="font-mono-num text-[#8b8a93]">Space · Z</span>
               </div>
               <div className="flex justify-between text-[#c9c8c0]">
+                <span>{isId ? 'Tahan: Berat' : 'Hold: Heavy'}</span>
+                <span className="font-mono-num text-[#8b8a93]">Hold A</span>
+              </div>
+              <div className="flex justify-between text-[#c9c8c0]">
                 <span>{isId ? 'Tahan / Parry' : 'Guard / Parry'}</span>
                 <span className="font-mono-num text-[#8b8a93]">Shift · X</span>
               </div>
@@ -749,53 +1066,79 @@ export default function App() {
                 <span>Potion / Map</span>
                 <span className="font-mono-num text-[#8b8a93]">F / M · N</span>
               </div>
+              <div className="flex justify-between text-[#c9c8c0]">
+                <span>{isId ? 'Layar saja / Bodi' : 'Screen / Shell'}</span>
+                <span className="font-mono-num text-[#8b8a93]">G</span>
+              </div>
             </div>
 
             {/* Difficulty & Run Mutators */}
-            <div className="w-full max-w-[235px] border-t border-white/10 pt-4 space-y-2.5">
-              <div className="text-[11px] font-medium text-[#8b8a93]">
-                {isId ? 'Mode & Mutator' : 'Difficulty & Mutator'}
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {(['normal', 'hardcore'] as DifficultyId[]).map((d) => {
-                  const active = hud.difficulty === d;
-                  return (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => handleDifficultySelect(d)}
-                      className={`whitespace-nowrap rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-white/16 text-[#f5f4ef] ring-1 ring-white/35'
-                          : 'bg-white/[0.04] text-[#9b9aa3] hover:bg-white/10 hover:text-[#e4e3de]'
-                      }`}
-                    >
-                      {d === 'normal' ? 'Normal' : 'Hardcore 2×'}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {MUTATORS.map((m) => {
-                  const active = hud.mutator === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      title={isId ? m.descId : m.descEn}
-                      onClick={() => handleMutatorSelect(m.id)}
-                      className={`whitespace-nowrap rounded-md px-2 py-1 text-[10px] font-medium transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-white/16 text-[#f5f4ef] ring-1 ring-white/35'
-                          : 'bg-white/[0.04] text-[#9b9aa3] hover:bg-white/10 hover:text-[#e4e3de]'
-                      }`}
-                    >
-                      {isId ? m.labelId : m.labelEn}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            {(() => {
+              const inActiveRun =
+                hud.mode === 'PLAYING' ||
+                hud.mode === 'PAUSED' ||
+                hud.mode === 'MAP' ||
+                hud.mode === 'CHOICE' ||
+                hud.mode === 'SHOP' ||
+                hud.mode === 'ENCOUNTER';
+              return (
+                <div className="w-full max-w-[235px] border-t border-white/10 pt-4 space-y-2.5">
+                  <div className="flex items-center justify-between text-[11px] font-medium text-[#8b8a93]">
+                    <span>{isId ? 'Mode & Mutator' : 'Difficulty & Mutator'}</span>
+                    {inActiveRun && (
+                      <span className="text-[9px] text-[#72717a]">
+                        {isId ? 'Terkunci saat run' : 'Locked mid-run'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(['normal', 'hardcore'] as DifficultyId[]).map((d) => {
+                      const active = hud.difficulty === d;
+                      return (
+                        <button
+                          key={d}
+                          type="button"
+                          disabled={inActiveRun}
+                          onClick={() => handleDifficultySelect(d)}
+                          className={`whitespace-nowrap rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                            inActiveRun ? 'cursor-not-allowed opacity-55' : 'cursor-pointer'
+                          } ${
+                            active
+                              ? 'bg-white/16 text-[#f5f4ef] ring-1 ring-white/35'
+                              : 'bg-white/[0.04] text-[#9b9aa3] hover:bg-white/10 hover:text-[#e4e3de]'
+                          }`}
+                        >
+                          {d === 'normal' ? 'Normal' : 'Hardcore 2×'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {MUTATORS.map((m) => {
+                      const active = hud.mutator === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          disabled={inActiveRun}
+                          title={isId ? m.descId : m.descEn}
+                          onClick={() => handleMutatorSelect(m.id)}
+                          className={`whitespace-nowrap rounded-md px-2 py-1 text-[10px] font-medium transition-colors ${
+                            inActiveRun ? 'cursor-not-allowed opacity-55' : 'cursor-pointer'
+                          } ${
+                            active
+                              ? 'bg-white/16 text-[#f5f4ef] ring-1 ring-white/35'
+                              : 'bg-white/[0.04] text-[#9b9aa3] hover:bg-white/10 hover:text-[#e4e3de]'
+                          }`}
+                        >
+                          {isId ? m.labelId : m.labelEn}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
 
             {hud.mode !== 'BOOT' && hud.mode !== 'TITLE' && hud.mode !== 'CLASS_SELECT' && (
               <div className="w-full max-w-[235px] border-t border-white/10 pt-4 space-y-2.5 text-xs">

@@ -148,8 +148,8 @@
 /* Authentic LCD dot-matrix grid overlay */
 .gb-dotmatrix {
   background-image:
-    linear-gradient(to right, rgba(0, 0, 0, 0.14) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(0, 0, 0, 0.14) 1px, transparent 1px);
+    linear-gradient(to right, rgba(0, 0, 0, 0.075) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(0, 0, 0, 0.075) 1px, transparent 1px);
   background-size: 4px 4px;
 }
 

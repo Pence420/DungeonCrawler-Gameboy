@@ -44,8 +44,10 @@ export const HandheldShell: React.FC<HandheldShellProps> = ({
       onBtnUp(btn);
     },
     onPointerCancel: () => onBtnUp(btn),
-    onPointerLeave: () => {
-      if (btn === 'b') onBtnUp(btn);
+    onPointerLeave: (e: React.PointerEvent) => {
+      if ((btn === 'a' || btn === 'b') && !e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        onBtnUp(btn);
+      }
     },
   });
 

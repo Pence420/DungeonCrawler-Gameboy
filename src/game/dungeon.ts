@@ -532,6 +532,166 @@ const MAP_TEMPLATES: string[][] = [
   ],
 ];
 
+// Stitch six seeded chambers onto the east edge, leaving the authored arena intact.
+// The core can only be entered through its old spawn component (before keys/gates).
+function addWing(f: FloorData, solid: (kind: Prop['kind']) => boolean) {
+  const rng = createRng(hashSeed(f.seed + ':WING:' + f.level));
+  const pick = <T,>(items: readonly T[]) => items[Math.floor(rng() * items.length)];
+  const edge = f.width - 1;
+  const blocked = new Set(f.props.filter((p) => solid(p.kind)).map((p) => p.gx + ',' + p.gy));
+  const seen = new Set<string>();
+  const queue = [[f.spawnX, f.spawnY]];
+  let ax = f.spawnX,
+    ay = f.spawnY;
+  for (const [x, y] of queue) {
+    const key = x + ',' + y;
+    if (seen.has(key) || blocked.has(key) || isTileBlockingMove(f, x, y)) continue;
+    seen.add(key);
+    if (x > ax || (x === ax && Math.abs(y - f.spawnY) < Math.abs(ay - f.spawnY))) [ax, ay] = [x, y];
+    for (let d = 0; d < 4; d++) queue.push([x + DIR_DX[d], y + DIR_DY[d]]);
+  }
+  // Route around existing interactables, never replace them or their locks.
+  const paths = [[[ax, ay]]];
+  const visited = new Set<string>();
+  for (const path of paths) {
+    const [x, y] = path[path.length - 1];
+    const k = x + ',' + y;
+    if (visited.has(k) || x < 1 || y < 1 || y >= f.height - 1 || blocked.has(k)) continue;
+    const t = f.tiles[y][x];
+    if (t !== TileType.Empty && t !== TileType.Trap && (!isSolidWall(t) || t === TileType.Secret)) continue;
+    visited.add(k);
+    if (x === edge) {
+      for (const [tx, ty] of path) if (isSolidWall(f.tiles[ty][tx])) f.tiles[ty][tx] = TileType.Empty;
+      ay = y;
+      break;
+    }
+    for (const d of [1, 0, 2, 3]) paths.push([...path, [x + DIR_DX[d], y + DIR_DY[d]]]);
+  }
+
+  f.width += 19;
+  for (let y = 0; y < f.height; y++) {
+    f.revealed[y] = Array(f.width).fill(false);
+    for (let x = edge + 1; x < f.width; x++) {
+      f.tiles[y].push(pickWallForBiome(f.biome, x, y, f.level));
+      f.torchMap[y].push(0);
+    }
+  }
+  const open = (x: number, y: number) => {
+    f.tiles[y][x] = TileType.Empty;
+  };
+  const prop = (kind: Prop['kind'], x: number, y: number, item?: Prop['item']) => {
+    f.props.push({ ...makeProp(kind, x, y), item });
+  };
+  const low = f.height - 4;
+  const xs = [edge + 4, edge + 10, edge + 16];
+  const ys = [3, low];
+  const rooms = ys.flatMap((y) => xs.map((x) => [x, y]));
+  for (const [x, y] of rooms) {
+    const radius = rng() < 0.55 ? 1 : 2;
+    for (let j = y - 1; j <= y + 1; j++) for (let i = x - radius; i <= x + radius; i++) open(i, j);
+    f.torchMap[y - 1][x - 1] = 1;
+    prop('torch', x - 1, y - 1);
+  }
+  // Random spanning tree on the room graph, with occasional loops.
+  const row = pick(ys);
+  const start = row === 3 ? 5 : 2;
+  const edges = [
+    [0, 1],
+    [1, 2],
+    [3, 4],
+    [4, 5],
+    [0, 3],
+    [1, 4],
+    [2, 5],
+  ];
+  const groups = rooms.map((_, i) => i);
+  const links = new Set<number>();
+  while (edges.length) {
+    const [a, b] = edges.splice(Math.floor(rng() * edges.length), 1)[0];
+    if (groups[a] === groups[b] && rng() > 0.38) continue;
+    const prev = groups[b];
+    for (let i = 0; i < groups.length; i++) if (groups[i] === prev) groups[i] = groups[a];
+    const [x, y] = rooms[a],
+      [xx, yy] = rooms[b];
+    if (x === xx) {
+      links.add(a);
+      for (let j = y; j <= yy; j++) open(x, j);
+      f.tiles[5][x] = TileType.Door;
+    } else {
+      const lane = b === start ? y : y + pick([-1, 0, 1]);
+      for (let i = x; i <= xx; i++) open(i, lane);
+      if (rng() < 0.5) f.tiles[lane][x + 3] = TileType.Door;
+    }
+  }
+  for (let j = Math.min(row, ay); j <= Math.max(row, ay); j++) open(edge + 1, j);
+  for (let x = edge + 1; x <= xs[0]; x++) open(x, row);
+  f.tiles[ay][edge] = TileType.Door;
+  const gate = edge + 1 + ',' + row;
+  [f.spawnX, f.spawnY] = rooms[start];
+  f.spawnDir = links.has(2) ? (start === 5 ? 0 : 2) : 3;
+  if (!f.isEndless && f.level % 2 === 0) {
+    f.tiles[f.spawnY][f.spawnX + 2] = TileType.Ascent;
+  }
+  // An inset stone at the end of the wing opens an optional bypass.
+  const rim = row === 3 ? 1 : f.height - 2;
+  f.shortcut = { button: xs[0] + ',' + rim, x: xs[0], y: rim };
+  const pool: EnemyKind[] =
+    f.level < 3
+      ? ['slime', 'bat', 'skeleton']
+      : f.level < 6
+        ? ['spider', 'skeleton', 'wraith']
+        : ['golem', 'cultist', 'sporeling'];
+  const order = rooms.map((_, i) => i).filter((i) => i !== start);
+  const next = () => rooms[order.splice(Math.floor(rng() * order.length), 1)[0]];
+  const [lx, ly] = next(),
+    [px, py] = next();
+  const switches = [lx + ',' + ly, px + ',' + py];
+  // A lever and a pressure pad both need to be lit on seal floors.
+  if (f.level % 3 === 2) {
+    f.tiles[row][edge + 1] = TileType.Gate;
+    f.seal = { gate, switches };
+    prop('lever', lx, ly);
+    prop('plate', px, py);
+    for (const k of switches) f.gateLinks[k] = [gate];
+  } else {
+    prop('loot', lx, ly + 1, pick(['salt', 'mystery', 'tonic'] as const));
+    f.tiles[py][px] = TileType.Trap;
+    f.trapTimers[px + ',' + py] = rng() * 2.4;
+  }
+  const [wx, wy] = next();
+  prop('loot', wx, wy, pick(['knife', 'staff', 'spear', 'axe', 'mace', 'greatsword'] as const));
+  const [ex, ey] = next();
+  prop('loot', ex + 1, ey + 1, pick(['reed', 'opal', 'thorn', 'tonic', 'mystery'] as const));
+  const [bx, by] = next();
+  f.enemies.push(makeEnemy(pick(pool), ex, ey, f.level, rng), makeEnemy(pick(pool), bx, by, f.level, rng));
+  // A bone trail points to an ordinary-looking stone. No map reveal through it.
+  const col = pick([1, 2]);
+  const dir = col === 2 ? -1 : pick([-1, 1]);
+  const vx = xs[col] + (links.has(col) ? dir : 0);
+  const wallX = vx + dir;
+  const mid = 6;
+  if (!links.has(col)) for (let y = 5; y <= mid; y++) open(vx, y);
+  else open(vx, mid);
+  const cache = wallX + dir;
+  open(cache, mid);
+  prop('bones', vx, mid);
+  f.veil = { wall: wallX + ',' + mid, cells: [cache + ',' + mid] };
+  const rare =
+    f.level < 4
+      ? (['cleaver', 'reed', 'opal', 'thorn'] as const)
+      : f.level < 7
+        ? (['sunblade', 'thorn', 'opal'] as const)
+        : (['voidblade', 'frostaxe', 'bloodfang'] as const);
+  prop('loot', cache, mid, f.level === 5 ? 'wisp' : pick(rare));
+  // Guard the optional weapon room in later regions. Use a separate roll
+  // so adding this fight does not move the wing, its switches or its loot.
+  if (!f.isEndless && [4, 7, 9].includes(f.level)) {
+    const guard = f.level === 4 ? 'skeleton' : f.level === 7 ? 'wraith' : 'golem';
+    f.enemies.push(makeEnemy(guard, wx, wy - 1, f.level, rng));
+  }
+  anchorWallProps(f);
+  revealAround(f, f.spawnX, f.spawnY, 2);
+}
 export function generateFloor(
   level: number,
   seed = 'STORY1',
@@ -544,8 +704,6 @@ export function generateFloor(
       ? generateProceduralFloor(level, seed)
       : buildTemplateFloor(level, seed);
 
-  // Anchor wall-mounted torches/banners flush to walls & ground orphan path torches as braziers
-  anchorWallProps(data);
 
   // Helper: true only if placing a solid prop at (x,y) cannot sever any corridor, T-junction, or doorway
   const isWalkableFloor = (tx: number, ty: number) =>
@@ -757,6 +915,8 @@ export function generateFloor(
     placeFeature(npcKind);
   }
 
+  addWing(data,isSolidKind);
+
   // Apply Mimics mutator!
   if (mutator === 'mimics') {
     for (const pr of data.props) {
@@ -837,7 +997,19 @@ function buildTemplateFloor(level: number, seed = 'STORY1'): FloorData {
       else if (ch === '6') enemies.push(makeEnemy('cultist', x, y, level));
       else if (ch === '7') enemies.push(makeEnemy('golem', x, y, level));
       else if (ch === '8') enemies.push(makeEnemy('sporeling', x, y, level));
-      else if (ch === '9') enemies.push(makeEnemy('sentinel', x, y, level));
+      else if (ch === '9') {
+        const sentinel = makeEnemy('sentinel', x, y, level);
+        // Late templates reuse the frost sprite as an elite, not a second
+        // floor boss. Only B6 grants the Sentinel's key and permanent boon.
+        if (level > 6) {
+          sentinel.name = 'FROST GUARD';
+          sentinel.isBoss = false;
+          sentinel.hp = sentinel.maxHp = 65;
+          sentinel.atk = 2;
+          sentinel.xpGold = 55;
+        }
+        enemies.push(sentinel);
+      }
       else if (ch === 'O') enemies.push(makeEnemy('automaton', x, y, level));
       else if (ch === 'W') enemies.push(makeEnemy('warden', x, y, level));
       else if (ch === 'Z') enemies.push(makeEnemy('king', x, y, level));
@@ -1256,6 +1428,7 @@ export function revealAround(floor: FloorData, cx: number, cy: number, radius = 
       const ny = cy + dy;
       if (nx >= 0 && ny >= 0 && nx < floor.width && ny < floor.height) {
         if (dx * dx + dy * dy <= radius * radius + 1) {
+          if (floor.veil?.cells.includes(nx+','+ny)) continue;
           floor.revealed[ny][nx] = true;
         }
       }
@@ -1272,6 +1445,7 @@ export function isTileBlockingMove(floor: FloorData, x: number, y: number): bool
     t === TileType.Door ||
     t === TileType.Gate ||
     t === TileType.Stairs ||
+    t === TileType.Ascent ||
     t === TileType.BossGate
   );
 }

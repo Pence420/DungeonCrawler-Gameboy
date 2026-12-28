@@ -1,6 +1,6 @@
 {
   "name": "MOSSCRYPT",
-  "description": "First-person pixel-art Game Boy dungeon crawler with a 160x144 software raycaster, dithered lighting, parry combat, secret rooms, switchable LCD palettes, and chiptune audio.",
+  "description": "First-person pixel-art horror dungeon crawler with timed parries, hidden passages and an endless descent.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

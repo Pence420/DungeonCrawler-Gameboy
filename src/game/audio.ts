@@ -498,13 +498,6 @@ class ChiptuneAudio {
     this.tone('square', 920, 600, 0.03, 0.09);
   }
 
-  public sfxBoot(): void {
-    // Classic crisp handheld cartridge chime ("ba-DING!")
-    this.tone('square', 1046.5, null, 0.085, 0.22);
-    this.tone('square', 2093, null, 0.42, 0.16, 0.085);
-    this.tone('triangle', 1046.5, null, 0.25, 0.14, 0.085);
-  }
-
   public sfxUrn(): void {
     this.noise(0.11, 0.22, 950);
     this.tone('triangle', 420, 120, 0.09, 0.16);
@@ -552,6 +545,18 @@ class ChiptuneAudio {
       this.tone('triangle', 980, 1520, 0.16, 0.16, 0.05);
       this.noise(0.14, 0.14, 2400);
     }
+  }
+
+  public sfxHeartbeat(): void {
+    if (!this.ambienceEnabled) return;
+    this.tone('sine', 97, 36, 0.18, 0.17);
+    this.tone('sine', 80, 32, 0.14, 0.11, 0.19);
+  }
+
+  public sfxStalk(): void {
+    if (!this.ambienceEnabled) return;
+    this.noise(0.27, 0.09, 620);
+    this.tone('sine', 115, 38, 0.24, 0.15);
   }
 
   public sfxTelegraph(): void {

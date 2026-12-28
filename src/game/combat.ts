@@ -37,7 +37,7 @@ export function recover(p: PlayerState, dt: number, charging: boolean): void {
   p.parryCooldown = Math.max(0, p.parryCooldown - dt);
   p.potionCooldown = Math.max(0, p.potionCooldown - dt);
   if (!p.blockActive && !charging && !p.regenDelay) {
-    p.stamina = Math.min(p.maxStamina, p.stamina + p.staminaRegen * dt);
+    p.stamina = Math.min(p.maxStamina, p.stamina + p.staminaRegen * dt * (p.pack.ring === 'reed' ? 1.2 : 1));
   }
   // Resting can replenish only a finite reserve per floor. Kills still grant MP.
   const rate = p.mpRegen * (p.offhand === 'grimoire' ? 1.3 : 1);

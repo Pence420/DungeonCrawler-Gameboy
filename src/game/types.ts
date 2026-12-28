@@ -1,3 +1,4 @@
+import type { Item, Pack } from './inventory';
 export const SCREEN_W = 160;
 export const SCREEN_H = 144;
 export const VIEW_H = 112;
@@ -6,7 +7,7 @@ export const HUD_H = SCREEN_H - VIEW_H; // 32px
 
 export const TEX_SIZE = 32;
 
-export type PaletteId = 'dmg' | 'pocket' | 'light' | 'amber' | 'blood';
+export type PaletteId = 'crypt' | 'dmg' | 'pocket' | 'light' | 'amber' | 'blood';
 
 export interface Palette {
   id: PaletteId;
@@ -18,6 +19,11 @@ export interface Palette {
 }
 
 export const PALETTES: Record<PaletteId, Palette> = {
+  crypt: {
+    id: 'crypt', name: 'Candlelight', short: 'LIT',
+    colors: [[9,11,13],[51,61,61],[132,138,117],[239,225,191]],
+    hex: ['#090b0d','#333d3d','#848a75','#efe1bf'], led: '#e46941',
+  },
   dmg: {
     id: 'dmg',
     name: 'Soft Olive',
@@ -85,29 +91,7 @@ export const PALETTES: Record<PaletteId, Palette> = {
   },
 };
 
-export const PALETTE_ORDER: PaletteId[] = ['dmg', 'pocket', 'light', 'amber', 'blood'];
-
-export type ShellSkinId = 'dmg' | 'berry' | 'grape' | 'teal' | 'obsidian';
-
-export interface ShellSkinDef {
-  id: ShellSkinId;
-  short: string;
-  label: string;
-  swatch: string;
-  unlockHintEn: string;
-  unlockHintId: string;
-  unlockAchievement?: AchievementId;
-}
-
-export const SHELL_SKINS: Record<ShellSkinId, ShellSkinDef> = {
-  dmg: { id: 'dmg', short: 'DMG', label: 'Classic Olive', swatch: '#c8c4b9', unlockHintEn: 'Default', unlockHintId: 'Bawaan' },
-  berry: { id: 'berry', short: 'BRY', label: 'Berry Red', swatch: '#c43d6b', unlockHintEn: 'Default', unlockHintId: 'Bawaan' },
-  grape: { id: 'grape', short: 'GRP', label: 'Atomic Grape', swatch: '#6d4fa8', unlockHintEn: 'Land 1 combo', unlockHintId: 'Picu 1 combo', unlockAchievement: 'combo_master' },
-  teal: { id: 'teal', short: 'TEL', label: 'Pocket Teal', swatch: '#3e8e8e', unlockHintEn: 'Slay Iron Warden', unlockHintId: 'Kalahkan Warden', unlockAchievement: 'warden_bane' },
-  obsidian: { id: 'obsidian', short: 'OBS', label: 'Obsidian', swatch: '#2e3139', unlockHintEn: 'Beat B10 or B5', unlockHintId: 'Kalahkan B5/B10', unlockAchievement: 'crypt_king' },
-};
-
-export const SHELL_SKIN_ORDER: ShellSkinId[] = ['dmg', 'berry', 'grape', 'teal', 'obsidian'];
+export const PALETTE_ORDER: PaletteId[] = ['crypt', 'dmg', 'pocket', 'light', 'amber', 'blood'];
 
 export const enum TileType {
   Empty = 0,
@@ -129,6 +113,7 @@ export const enum TileType {
   Clock = 16,
   Storm = 17,
   Void = 18,
+  Ascent = 19,
 }
 
 export type BiomeId =
@@ -253,10 +238,10 @@ export const HERO_CLASSES: Record<HeroClassId, HeroClassDef> = {
 export const HERO_CLASS_ORDER: HeroClassId[] = ['knight', 'pyro', 'rogue'];
 
 export type GameMode =
-  | 'BOOT'
   | 'TITLE'
   | 'CLASS_SELECT'
   | 'PLAYING'
+  | 'PACK'
   | 'MAP'
   | 'PAUSED'
   | 'CHOICE'
@@ -313,6 +298,10 @@ export interface Enemy {
   burnTick?: number;
   shockTimer?: number;
   resolute?: boolean;
+  aim?: [number, number];
+  lastSeen?: [number, number];
+  pattern?: number;
+  retreated?: boolean;
   telegraphKind?: 'slam' | 'volley' | 'charge' | 'nova';
   animPhase: number;
   isBoss?: boolean;
@@ -322,6 +311,7 @@ export interface Enemy {
 }
 
 export type PropKind =
+  | 'loot'
   | 'chest'
   | 'chest_open'
   | 'mimic_chest'
@@ -352,6 +342,7 @@ export type PropKind =
   | 'chain';
 
 export interface Prop {
+  item?: Item;
   id: number;
   kind: PropKind;
   gx: number;
@@ -454,6 +445,10 @@ export const LORE_ENTRIES: LoreEntry[] = [
 ];
 
 export interface FloorData {
+  shortcut?: { button:string; x:number; y:number };
+  veil?: { wall:string; cells:string[] };
+  seal?: { gate:string; switches:string[] };
+
   level: number;
   name: string;
   biome: BiomeId;
@@ -483,6 +478,12 @@ export interface FloorData {
 }
 
 export type WeaponKind =
+  | 'staff'
+  | 'axe'
+  | 'mace'
+  | 'spear'
+  | 'greatsword'
+  | 'knife'
   | 'shortsword'
   | 'cleaver'
   | 'sunblade'
@@ -502,6 +503,12 @@ export interface GearMeta {
 }
 
 export const WEAPON_META: Record<WeaponKind, GearMeta> = {
+  knife: { name: 'Dirk', short: 'KNIF', descEn: 'Quick / crit +14%', descId: 'Quick / crit +14%' },
+  greatsword: { name: 'Greatsword', short: 'GREA', descEn: 'Cleave and stagger', descId: 'Cleave and stagger' },
+  spear: { name: 'Spear', short: 'SPEA', descEn: 'Reach 2', descId: 'Reach 2' },
+  mace: { name: 'Mace', short: 'MACE', descEn: 'Break and pierce', descId: 'Break and pierce' },
+  axe: { name: 'War axe', short: 'AXE', descEn: 'High stamina cost', descId: 'High stamina cost' },
+  staff: { name: 'Ash staff', short: 'STAF', descEn: 'Spell boost', descId: 'Spell boost' },
   shortsword: { name: 'Short Sword', short: 'SWORD', descEn: 'Balanced blade', descId: 'Pedang seimbang' },
   cleaver: { name: 'Iron Cleaver', short: 'CLVR', descEn: '+2 ATK heavy chop', descId: '+2 ATK tebasan berat' },
   sunblade: { name: 'Sunblade', short: 'SUNB', descEn: '+2 ATK, reach 2', descId: '+2 ATK, jangkauan 2' },
@@ -527,6 +534,7 @@ export const ARMOR_META: Record<ArmorKind, GearMeta> = {
 };
 
 export interface PlayerState {
+  pack: Pack;
   heroClass: HeroClassId;
   difficulty: DifficultyId;
   mutator: MutatorId;
@@ -567,6 +575,7 @@ export interface PlayerState {
   spellCooldown: number;
   passiveRelics: RelicId[];
   killStreakForHeal: number;
+  dryKills?: number;
   poisonTimer: number;
   poisonTick: number;
   shieldTier: number;
@@ -735,7 +744,17 @@ export interface RunSaveSlotMeta {
   savedAt: number;
 }
 
+// The two floors of a Story region share one player but keep distinct world state.
+export interface ReturnFloor {
+  floor: FloorData;
+  shopItems: ShopItem[];
+  projectiles: Projectile[];
+  gx: number;
+  gy: number;
+  dir: Dir;
+}
 export interface RunSaveSnapshot {
+  otherFloor?: ReturnFloor;
   meta: RunSaveSlotMeta;
   projectiles?: Projectile[];
   shopItems?: ShopItem[];
@@ -767,6 +786,7 @@ export interface SaveData {
 }
 
 export interface HudSnapshot {
+  quick?: string[];
   mpReserve: number;
   curseKillsLeft: number;
   mode: GameMode;

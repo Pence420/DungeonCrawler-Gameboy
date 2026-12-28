@@ -40,7 +40,7 @@ function duel(hero, boss, level, policy, seed) {
 }
 const original = Math.random;
 const rows = [];
-for (const [boss, level] of [['warden', 3], ['king', 5], ['archon', 10]]) {
+for (const [boss, level] of [['warden', 3], ['king', 5], ['sentinel', 6], ['automaton', 8], ['archon', 10]]) {
   const policies = ['rush', 'heavy', 'timed', 'kit'];
   if (level === 10) policies.push('geared-rush', 'geared-kit');
   for (const hero of ['knight', 'pyro', 'rogue']) {

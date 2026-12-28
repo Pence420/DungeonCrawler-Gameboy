@@ -1,3 +1,27 @@
+import { planEnemy } from './pursuit';
+import {
+  actions,
+  baseItems,
+  CAPACITY,
+  countItem,
+  describe,
+  isRelic,
+  isSupply,
+  isWeapon,
+  newPack,
+  owns,
+  power,
+  selected,
+  slotFor,
+  staminaCost,
+  storeItem,
+  take,
+  weapons,
+  worn,
+  type Item,
+  type PackMenu,
+  type Supply,
+} from './inventory';
 import { COMBAT, interrupt, parryWindow, recover, spendStamina } from './combat';
 import { audio } from './audio';
 import {
@@ -11,7 +35,7 @@ import {
   spawnMimicAt,
   syncEntityIdCounter,
 } from './dungeon';
-import { GameBoyRenderer } from './renderer';
+import { DungeonRenderer } from './renderer';
 import {
   ACHIEVEMENTS,
   ARMOR_META,
@@ -51,6 +75,7 @@ import {
   RELIC_ORDER,
   RelicId,
   RunSaveSlotMeta,
+  ReturnFloor,
   RunSaveSnapshot,
   SCREEN_W,
   SPELLS,
@@ -174,16 +199,15 @@ function lerpAngle(a: number, b: number, t: number): number {
 export class GameEngine {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
-  private renderer = new GameBoyRenderer();
+  private renderer = new DungeonRenderer();
   private rafId = 0;
   private lastTs = 0;
   private destroyed = false;
 
-  private mode: GameMode = 'BOOT';
-  private bootTime = 0;
-  private bootChimePlayed = false;
+  private mode: GameMode = 'TITLE';
 
   private floor: FloorData;
+  private otherFloor?: ReturnFloor;
   private player: PlayerState;
   private projectiles: Projectile[] = [];
   private particles: Particle[] = [];
@@ -223,7 +247,7 @@ export class GameEngine {
   private runEndless = false;
   private victoryChoice = 0;
 
-  private paletteId: PaletteId = 'dmg';
+  private paletteId: PaletteId = 'crypt';
   private ghosting = false;
   private showMinimap = true;
   private smoothSteps = true;
@@ -252,7 +276,7 @@ export class GameEngine {
     this.ctx = ctx;
     this.ctx.imageSmoothingEnabled = false;
 
-    this.paletteId = opts?.initialPalette ?? 'dmg';
+    this.paletteId = opts?.initialPalette ?? 'crypt';
     this.onPaletteChange = opts?.onPaletteChange;
     this.onHudChange = opts?.onHudChange;
 
@@ -324,6 +348,7 @@ export class GameEngine {
       poisonTick: 0,
       shieldTier: heroClass === 'knight' ? 2 : 1,
       keys: 0,
+      pack: newPack((heroClass === 'knight' ? 2 : 1) + (up.vial ?? 0)),
       potions: (heroClass === 'knight' ? 2 : 1) + (up.vial ?? 0),
       gold: heroClass === 'rogue' ? 35 : 15,
       relics: 0,
@@ -356,6 +381,18 @@ export class GameEngine {
     };
   }
 
+  private suspended = false;
+
+  public setSuspended(value: boolean): void {
+    this.suspended = value;
+    if (value) this.releaseInputs();
+  }
+
+  public releaseInputs(): void {
+    this.resetCharge();
+    this.handleButtonUp('b');
+  }
+
   public start(): void {
     this.lastTs = performance.now();
     const loop = (ts: number) => {
@@ -363,8 +400,11 @@ export class GameEngine {
       const rawDt = (ts - this.lastTs) / 1000;
       this.lastTs = ts;
       const dt = Math.min(0.05, Math.max(0.001, rawDt));
-      this.update(dt);
-      this.render();
+      const inMenu = this.mode === 'TITLE' || this.mode === 'CLASS_SELECT';
+      if (!this.suspended && (!inMenu || this.transitionDir)) {
+        this.update(dt);
+        this.render();
+      }
       this.rafId = requestAnimationFrame(loop);
     };
     this.rafId = requestAnimationFrame(loop);
@@ -388,7 +428,7 @@ export class GameEngine {
   }
 
   public setViewportWidth(width: number): void {
-    const clamped = Math.max(SCREEN_W, Math.min(288, Math.round(width / 2) * 2));
+    const clamped = Math.max(SCREEN_W, Math.min(432, Math.round(width / 2) * 2));
     if (this.canvas.width !== clamped) {
       this.canvas.width = clamped;
     }
@@ -455,7 +495,7 @@ export class GameEngine {
   }
 
   private isPoisonImmune(): boolean {
-    return this.player.armor === 'shadowcloak' || this.player.armor === 'dragonscale';
+    return this.player.pack.amulet === 'wisp' || this.player.armor === 'shadowcloak' || this.player.armor === 'dragonscale';
   }
 
   private isDualWield(): boolean {
@@ -467,7 +507,8 @@ export class GameEngine {
   }
 
   private getSpellDmgMult(): number {
-    return this.player.offhand === 'grimoire' ? 1.2 : 1.0;
+    const p = this.player;
+    return 1 + (p.offhand === 'grimoire' ? 0.2 : 0) + (p.weapon === 'staff' ? 0.35 : 0) + (p.pack.amulet === 'opal' ? 0.15 : 0);
   }
 
   public buyCampUpgrade(id: CampUpgradeId): boolean {
@@ -555,6 +596,7 @@ export class GameEngine {
       projectiles: structuredClone(this.projectiles),
       shopItems: structuredClone(this.shopItems),
       worldTime: this.time,
+      otherFloor: structuredClone(this.otherFloor),
       floor: JSON.parse(JSON.stringify(this.floor)) as FloorData,
       player: JSON.parse(JSON.stringify(this.player)) as PlayerState,
       elapsedSec: this.elapsedSec,
@@ -577,6 +619,8 @@ export class GameEngine {
     if (!snap) return false;
     audio.unlock();
     this.floor = JSON.parse(JSON.stringify(snap.floor)) as FloorData;
+    this.otherFloor = structuredClone(snap.otherFloor);
+    if (this.otherFloor) syncEntityIdCounter(this.otherFloor.floor);
     syncEntityIdCounter(this.floor);
     if (!this.floor.gateLinks) this.floor.gateLinks = {};
     if (!this.floor.doorAnim) this.floor.doorAnim = {};
@@ -595,6 +639,14 @@ export class GameEngine {
     this.player = structuredClone(snap.player);
     const p = this.player;
     // Legacy slots predate combat timers. Never grant free immunity on reload.
+    if (!Array.isArray(p.passiveRelics)) p.passiveRelics = [];
+    if (!p.pack) {
+      p.pack = newPack(p.potions);
+      const excess = p.potions - countItem(p.pack,'potion');
+      for (let i=0;i<excess;i++) this.dropItem('potion');
+      p.potions -= excess;
+      for (const id of p.passiveRelics?.splice(3) ?? []) this.receive(id);
+    }
     p.stepCooldown ??= 0;
     p.regenDelay ??= 0;
     p.exhausted ??= 0;
@@ -610,7 +662,6 @@ export class GameEngine {
     if (!Array.isArray(this.player.spellsUnlocked) || this.player.spellsUnlocked.length === 0) {
       this.player.spellsUnlocked = [this.player.spell];
     }
-    if (!Array.isArray(this.player.passiveRelics)) this.player.passiveRelics = [];
     if (typeof this.player.combosHit !== 'number') this.player.combosHit = 0;
     if (typeof this.player.floorCurseSpeed !== 'number' || this.player.floorCurseSpeed <= 0) this.player.floorCurseSpeed = 1;
     if (typeof this.player.altarPacts !== 'number') this.player.altarPacts = 0;
@@ -663,7 +714,8 @@ export class GameEngine {
   }
 
   public exportLinkCode(): string {
-    const seed = this.activeSeed || this.customSeed || 'STORY1';
+    const planning = this.mode === 'TITLE' || this.mode === 'CLASS_SELECT';
+    const seed = (planning ? this.customSeed : this.activeSeed) || 'STORY1';
     const d = this.selectDifficulty === 'hardcore' ? 'H' : 'N';
     const m = this.selectMutator;
     const c = this.classCursor;
@@ -707,6 +759,7 @@ export class GameEngine {
     audio.unlock();
     audio.sfxClick();
     this.mode = 'CLASS_SELECT';
+    audio.stopMusic();
     this.emitHud();
   }
 
@@ -724,10 +777,11 @@ export class GameEngine {
   public startNewGame(heroClass: HeroClassId = this.classCursor, endless = this.selectEndless): void {
     audio.unlock();
     audio.sfxStairs();
+    this.otherFloor = undefined;
+    this.classCursor = heroClass;
+    this.selectEndless = endless;
     this.runEndless = endless;
-    this.activeSeed = endless
-      ? this.customSeed.length >= 2 ? this.customSeed : randomSeedCode()
-      : this.customSeed.length >= 2 ? this.customSeed : 'STORY1';
+    this.activeSeed = this.customSeed.length >= 2 ? this.customSeed : randomSeedCode();
     this.floor = generateFloor(1, this.activeSeed, endless, this.selectDifficulty, this.selectMutator);
     this.player = this.createInitialPlayer(this.floor, heroClass, this.selectDifficulty, this.selectMutator);
     this.projectiles = [];
@@ -757,6 +811,8 @@ export class GameEngine {
   private enterEndlessContinuation(): void {
     audio.unlock();
     audio.sfxStairs();
+    this.otherFloor = undefined;
+    this.selectEndless = true;
     this.runEndless = true;
     this.activeSeed = this.customSeed.length >= 2 ? this.customSeed : randomSeedCode();
     const startEndlessFloor = STORY_FLOORS + 1;
@@ -817,14 +873,186 @@ export class GameEngine {
     this.player.score += points * this.scoreMult();
   }
 
+  private menu: PackMenu = { cursor: 0, action: -1, message: '' };
+
+  public togglePack(): void {
+    if (this.transitionDir || (this.mode !== 'PLAYING' && this.mode !== 'PACK')) return;
+    this.resetCharge();
+    this.handleButtonUp('b');
+    this.menu = { cursor: 0, action: -1, message: '' };
+    this.mode = this.mode === 'PACK' ? 'PLAYING' : 'PACK';
+    this.emitHud();
+  }
+
+  private dropItem(item: Item, gx = this.player.gx, gy = this.player.gy) {
+    const id = Math.min(0, ...this.floor.props.map((pr) => pr.id)) - 1;
+    this.floor.props.push({ id, kind: 'loot', item, gx, gy, x: gx + 0.5, y: gy + 0.5 });
+  }
+
+  private receive(item: Item) {
+    const p = this.player;
+    if (!storeItem(p.pack, item)) {
+      this.dropItem(item);
+      this.toastQueue.push('PACK FULL / ON GROUND');
+    }
+    p.potions = countItem(p.pack, 'potion');
+  }
+
+  private gainRelic(id: RelicId) {
+    const p = this.player;
+    if (owns(p, id)) return;
+    if (p.passiveRelics.length < 3) this.wear(id);
+    else this.receive(id);
+  }
+
+  // Swap the old piece into the vacated cell. Starter gear is always available.
+  private wear(id: Item) {
+    const p = this.player;
+    if (isWeapon(id)) {
+      const old = weapons[p.weapon];
+      const next = weapons[id];
+      p.atk += next.atk - old.atk;
+      p.critChance += (next.crit ?? 0) - (old.crit ?? 0);
+      p.weapon = id;
+    } else if (id in ARMOR_META) this.equipArmor(id as ArmorKind);
+    else if (id in OFFHAND_META) this.equipOffhand(id as OffhandKind);
+    else if (id === 'reed' || id === 'thorn') p.pack.ring = id;
+    else if (id === 'opal' || id === 'wisp') p.pack.amulet = id;
+    else if (isRelic(id)) {
+      p.passiveRelics.push(id);
+      if (id === 'lantern') revealAround(this.floor, p.gx, p.gy, 4);
+    }
+    if (this.isPoisonImmune()) p.poisonTimer = 0;
+  }
+
+  private rewardGear(id: Item) {
+    const old = worn(this.player)[slotFor(id)];
+    if (old === id) return;
+    this.wear(id);
+    if (old && !baseItems.includes(old)) this.receive(old);
+  }
+
+  public useQuick(index: 0 | 1): void {
+    this.consume(this.player.pack.quick[index]);
+  }
+
+  private consume(id: Supply): boolean {
+    const p = this.player;
+    const i = p.pack.slots.findIndex((s) => s.id === id);
+    if (
+      this.mode !== 'PLAYING' ||
+      this.transitionDir ||
+      p.potionCooldown ||
+      p.attackTimer ||
+      this.blockHeld ||
+      this.aHeld
+    )
+      return false;
+    if (i < 0) {
+      this.addFloat('EMPTY', SCREEN_W / 2, 44, 3);
+      return false;
+    }
+    if (id === 'potion') {
+      const before = p.potions;
+      this.usePotion();
+      return before > p.potions;
+    }
+    if (id === 'tonic' && p.mp < p.maxMp) p.mp = Math.min(p.maxMp, p.mp + 30);
+    else if (id === 'salt' && p.stamina < p.maxStamina) p.stamina = Math.min(p.maxStamina, p.stamina + 45);
+    else return false;
+    take(p.pack, i);
+    p.potionCooldown = 1.2;
+    p.attackDur = 0;
+    p.attackTimer = 0.35;
+    this.addFloat(id === 'salt' ? 'STAMINA!' : 'MANA!', SCREEN_W / 2, 44, 3);
+    audio.sfxHeal();
+    this.emitHud();
+    return true;
+  }
+
+  private packInput(btn: VirtualButton) {
+    const m = this.menu,
+      p = this.player,
+      pack = p.pack;
+    m.message = '';
+    const options = actions(p, m);
+    if (btn === 'start' || btn === 'select') return this.togglePack();
+    if (btn === 'b') {
+      if (m.action < 0) return this.togglePack();
+      m.action = -1;
+      return;
+    }
+    const dx = btn === 'right' ? 1 : btn === 'left' ? -1 : 0;
+    const dy = btn === 'down' ? 1 : btn === 'up' ? -1 : 0;
+    if (btn !== 'a') {
+      if (m.action >= 0) m.action = (m.action + dx + dy + options.length) % options.length;
+      else m.cursor = (m.cursor + dx + dy * 4 + 20) % 20;
+      return;
+    }
+    const id = selected(p, m);
+    if (!id || !options.length) {
+      m.message = id ? 'BASE GEAR' : 'EMPTY';
+      return;
+    }
+    if (m.action < 0) {
+      m.action = 0;
+      return;
+    }
+    const op = options[m.action];
+    m.action = -1;
+    if (op === 'DROP') {
+      take(pack, m.cursor);
+      this.dropItem(id);
+      m.message = 'DROPPED AT FEET';
+    } else if (op === 'IDENTIFY') {
+      if (pack.slots.length === CAPACITY && pack.slots[m.cursor].count > 1) {
+        m.message = 'FREE ONE SLOT';
+        return;
+      }
+      take(pack, m.cursor);
+      const result = (['tonic', 'salt', 'potion'] as const)[(this.floor.level + this.activeSeed.charCodeAt(0)) % 3];
+      storeItem(pack, result);
+      m.message = describe(result)[0].toUpperCase();
+    } else if (op === 'USE' && isSupply(id)) {
+      this.mode = 'PLAYING';
+      if (this.consume(id)) return;
+      this.mode = 'PACK';
+      m.message = 'CANNOT USE NOW';
+    } else if (isSupply(id)) {
+      pack.quick[op === 'QUICK 1' ? 0 : 1] = id;
+      m.message = op + ' SET';
+    } else if (p.attackTimer || p.exhausted) {
+      m.message = 'WAIT FOR RECOVERY';
+    } else if (op === 'REMOVE') {
+      if (!storeItem(pack, id)) {
+        m.message = 'PACK FULL';
+        return;
+      }
+      const slot = m.cursor - CAPACITY;
+      if (slot < 3) this.wear(baseItems[slot]);
+      else if (slot === 3) delete pack.ring;
+      else if (slot === 4) delete pack.amulet;
+      else p.passiveRelics.splice(slot - 5, 1);
+    } else {
+      if (isRelic(id) && p.passiveRelics.length >= 3) {
+        m.message = 'REMOVE A RELIC';
+        return;
+      }
+      const old = isRelic(id) ? undefined : worn(p)[slotFor(id)];
+      take(pack, m.cursor);
+      this.wear(id);
+      if (old && !baseItems.includes(old)) storeItem(pack, old);
+      m.message = 'EQUIPPED';
+    }
+    p.potions = countItem(pack, 'potion');
+    this.emitHud();
+  }
+
   private grantPassiveRelic(): RelicId | null {
-    const missing = RELIC_ORDER.filter((r) => !this.player.passiveRelics.includes(r));
+    const missing = RELIC_ORDER.filter((r) => !owns(this.player,r));
     if (missing.length === 0) return null;
     const picked = missing[Math.floor(Math.random() * missing.length)];
-    this.player.passiveRelics.push(picked);
-    if (picked === 'lantern') {
-      revealAround(this.floor, this.player.gx, this.player.gy, 4);
-    }
+    this.gainRelic(picked);
     return picked;
   }
 
@@ -842,14 +1070,9 @@ export class GameEngine {
 
   public handleButtonDown(btn: VirtualButton): void {
     audio.unlock();
-    if (this.mode === 'BOOT') {
-      this.mode = 'TITLE';
-      audio.sfxClick();
-      this.emitHud();
-      return;
-    }
     if (this.transitionDir !== 0) return;
 
+    if (this.mode === 'PACK') return this.packInput(btn);
     if (this.mode === 'TITLE') {
       if (btn === 'start' || btn === 'a') this.openClassSelect();
       else if (btn === 'b' || btn === 'select') this.cyclePalette();
@@ -897,6 +1120,7 @@ export class GameEngine {
     }
 
     if (this.mode === 'PAUSED') {
+      if (btn === 'select') { this.mode='PLAYING'; this.togglePack(); return; }
       if (btn === 'start' || btn === 'a' || btn === 'b') {
         this.mode = 'PLAYING';
         audio.sfxClick();
@@ -1076,7 +1300,7 @@ export class GameEngine {
         vx: DIR_DX[p.dir] * 5.6,
         vy: DIR_DY[p.dir] * 5.6,
         fromPlayer: true,
-        dmg: Math.round((p.atk + 8) * dmgMult),
+        dmg: Math.round((power(p) + 8) * dmgMult),
         life: 1.6,
         kind: 'fire',
       });
@@ -1100,7 +1324,7 @@ export class GameEngine {
             comboTriggered = true;
           } else {
             interrupt(e, 'frozen');
-            this.damageEnemy(e, Math.max(4, Math.round(p.atk * 0.9 * dmgMult)), false);
+            this.damageEnemy(e, Math.max(4, Math.round(power(p) * 0.9 * dmgMult)), false);
           }
           hitCount++;
           if (this.mode !== 'PLAYING') break;
@@ -1147,7 +1371,7 @@ export class GameEngine {
           this.triggerElementalCombo(target, 'overload');
         } else {
           target.shockTimer = 4.2;
-          this.damageEnemy(target, Math.round((p.atk + 12) * dmgMult), true);
+          this.damageEnemy(target, Math.round((power(p) + 12) * dmgMult), true);
         }
       } else {
         this.addFloat('SMITE!', SCREEN_W / 2, 34, 3);
@@ -1244,6 +1468,7 @@ export class GameEngine {
     this.player.potionCooldown = 1.2;
     this.player.attackDur = 0;
     this.player.attackTimer = 0.35;
+    take(this.player.pack,this.player.pack.slots.findIndex(s=>s.id==='potion'));
     this.player.potions -= 1;
     const heal = Math.min(3, this.player.maxHp - this.player.hp);
     this.player.hp += heal;
@@ -1365,12 +1590,31 @@ export class GameEngine {
     return true;
   }
 
+  private foundSecret() {
+    const p = this.player;
+    this.floor.secretFound = true;
+    p.secrets += 1;
+    this.addScore(300);
+    this.save.totalSecrets += 1;
+    this.save.campShards += 5;
+    writeSave(this.save);
+    this.advanceQuest('crack_secrets', 1);
+    this.unlockAchievement('secret_finder');
+    audio.sfxSecret();
+    this.addFloat('SECRET!', SCREEN_W / 2, 34, 3);
+  }
+
   private tryMove(dir: Dir): void {
     const p = this.player;
     if (p.stepCooldown > 0) return;
     const nx = p.gx + DIR_DX[dir];
     const ny = p.gy + DIR_DY[dir];
 
+    if (this.floor.veil?.wall === nx+','+ny) {
+      this.floor.tiles[ny][nx] = TileType.Empty;
+      delete this.floor.veil;
+      this.foundSecret();
+    }
     const blockingEnemy = this.findEnemyAt(nx, ny);
     const blockingProp = this.hasSolidPropAt(nx, ny);
     if (isTileBlockingMove(this.floor, nx, ny) || blockingEnemy || blockingProp) {
@@ -1396,7 +1640,7 @@ export class GameEngine {
     p.bobPhase += 2.2;
     audio.sfxStep();
 
-    const rad = p.passiveRelics.includes('lantern') ? 3 : 2;
+    const rad = (p.passiveRelics.includes('lantern') ? 3 : 2) + (p.pack.amulet === 'wisp' ? 1 : 0);
     revealAround(this.floor, nx, ny, rad);
     this.collectPickupAt(nx, ny);
 
@@ -1420,8 +1664,24 @@ export class GameEngine {
     this.emitHud();
   }
 
+  private litSwitches() {
+    return this.floor.props.filter(
+      (pr) =>
+        (pr.kind === 'lever_on' || pr.kind === 'plate_on') &&
+        this.floor.seal?.switches.includes(pr.gx + ',' + pr.gy),
+    ).length;
+  }
+
   private triggerGateLinks(tx: number, ty: number, label: string): void {
     const key = `${tx},${ty}`;
+    const seal = this.floor.seal;
+    if (seal?.switches.includes(key)) {
+      const lit = this.litSwitches();
+      if (lit < seal.switches.length) {
+        this.addFloat('SEAL '+lit+'/2',SCREEN_W/2,42,3);
+        return;
+      }
+    }
     const targets = this.floor.gateLinks?.[key] ?? [];
     let opened = 0;
     for (const gKey of targets) {
@@ -1443,6 +1703,17 @@ export class GameEngine {
   }
 
   private collectPickupAt(gx: number, gy: number): void {
+    const loot = this.floor.props.filter(pr=>pr.gx===gx && pr.gy===gy && pr.kind==='loot');
+    for (const pr of loot) {
+      if (!pr.item || !storeItem(this.player.pack,pr.item)) {
+        this.addFloat('PACK FULL',SCREEN_W/2,36,3);
+        break;
+      }
+      this.floor.props.splice(this.floor.props.indexOf(pr),1);
+      this.player.potions = countItem(this.player.pack,'potion');
+      this.addFloat(describe(pr.item)[0].toUpperCase(),SCREEN_W/2,40,3);
+      audio.sfxPickup();
+    }
     const idx = this.floor.props.findIndex(
       (pr) =>
         pr.gx === gx &&
@@ -1467,7 +1738,7 @@ export class GameEngine {
       audio.sfxKey();
       this.addFloat('KEY!', SCREEN_W / 2, 40, 3);
     } else if (pr.kind === 'potion') {
-      this.player.potions += 1;
+      this.receive('potion');
       this.addScore(60);
       this.setMood('grin', 0.6);
       audio.sfxPickup();
@@ -1540,7 +1811,7 @@ export class GameEngine {
     const missingSpell = (['firebolt', 'frost', 'mend', 'thunder'] as SpellId[]).find(
       (s) => !this.player.spellsUnlocked.includes(s)
     );
-    const missingRelic = RELIC_ORDER.find((r) => !this.player.passiveRelics.includes(r));
+    const missingRelic = RELIC_ORDER.find((r) => !owns(this.player,r));
     const missingOffhand = (['dagger', 'torchblade', 'tower', 'grimoire'] as OffhandKind[]).find(
       (o) => o !== this.player.offhand
     );
@@ -1567,7 +1838,7 @@ export class GameEngine {
       // Refresh any unsold item the player already acquired elsewhere (e.g. chest/boss)
       this.shopItems = this.shopItems.map((it) => {
         if (it.sold) return it;
-        if (it.id.startsWith('relic:') && this.player.passiveRelics.includes(it.id.slice(6) as RelicId)) {
+        if (it.id.startsWith('relic:') && owns(this.player,it.id.slice(6) as RelicId)) {
           return { id: 'heart', title: 'VITAL ELIXIR', desc: '+1 MAX HP', cost: 65 };
         }
         if (it.id.startsWith('spell:') && this.player.spellsUnlocked.includes(it.id.slice(6) as SpellId)) {
@@ -1602,20 +1873,19 @@ export class GameEngine {
     audio.sfxBuy();
     this.unlockAchievement('shopper');
 
-    if (item.id === 'potion') this.player.potions += 1;
+    if (item.id === 'potion') this.receive('potion');
     else if (item.id === 'key') this.player.keys += 1;
     else if (item.id === 'heart') {
       this.player.maxHp += 1;
       this.player.hp = Math.min(this.player.maxHp, this.player.hp + 2);
     } else if (item.id === 'blade') this.player.atk += 1;
     else if (item.id.startsWith('offhand:')) {
-      this.equipOffhand(item.id.slice(8) as OffhandKind);
+      this.rewardGear(item.id.slice(8) as OffhandKind);
     } else if (item.id.startsWith('armor:')) {
-      this.equipArmor(item.id.slice(6) as ArmorKind);
+      this.rewardGear(item.id.slice(6) as ArmorKind);
     } else if (item.id.startsWith('relic:')) {
       const r = item.id.slice(6) as RelicId;
-      if (!this.player.passiveRelics.includes(r)) this.player.passiveRelics.push(r);
-      if (r === 'lantern') revealAround(this.floor, this.player.gx, this.player.gy, 4);
+      this.gainRelic(r);
     } else if (item.id.startsWith('spell:')) {
       const sp = item.id.slice(6) as SpellId;
       if (!this.player.spellsUnlocked.includes(sp)) this.player.spellsUnlocked.push(sp);
@@ -1633,15 +1903,17 @@ export class GameEngine {
 
     const tile = this.floor.tiles[fy][fx];
     if (tile === TileType.Door) return 'A: OPEN DOOR';
+    if (tile === TileType.Gate && this.floor.seal?.gate === fx+','+fy) return 'LEVER + PLATE '+this.litSwitches()+'/2';
     if (tile === TileType.Gate) return 'USE LEVER/PLATE';
     if (tile === TileType.LockedDoor) return p.keys > 0 ? 'A: UNLOCK' : 'LOCKED (KEY)';
+    if (tile === TileType.Ascent) return 'A: RETURN B'+(this.floor.level-1);
     if (tile === TileType.Stairs) {
       const bossAlive = this.floor.enemies.some((e) => e.isBoss && e.state !== 'dead');
-      return bossAlive ? 'DEFEAT BOSS' : 'A: DESCEND';
+      return bossAlive ? 'DEFEAT BOSS' : !this.runEndless && this.floor.level%2===0 ? 'A: LEAVE REGION' : 'A: DESCEND';
     }
     if (tile === TileType.Secret) {
       const hits = this.floor.wallCracks?.[`${fx},${fy}`] ?? 0;
-      return hits > 0 ? `HIT WALL (${hits}/3)` : 'HOLD A: BREAK WALL';
+      return hits > 0 ? `HIT WALL (${hits}/3)` : null;
     }
 
     const pr = this.findPropAt(fx, fy);
@@ -1715,7 +1987,7 @@ export class GameEngine {
         options: [
           { id: 'bet_25', label: 'FLIP 25G', sub: 'WIN +50G (52%)', cost: 25, disabled: (pr.bets ?? 0) >= 3 || p.gold < 25 },
           { id: 'bet_50', label: 'FLIP 50G', sub: 'WIN +100G+POT', cost: 50, disabled: (pr.bets ?? 0) >= 3 || p.gold < 50 },
-          { id: 'buy_luck', label: 'LUCKY CHARM', sub: pr.used ? 'SOLD' : 'RELIC / +CRT', cost: 65, disabled: Boolean(pr.used) || p.gold < 65 || (p.critChance >= COMBAT.critCap && RELIC_ORDER.every(r => p.passiveRelics.includes(r))) },
+          { id: 'buy_luck', label: 'LUCKY CHARM', sub: pr.used ? 'SOLD' : 'RELIC / +CRT', cost: 65, disabled: Boolean(pr.used) || p.gold < 65 || (p.critChance >= COMBAT.critCap && RELIC_ORDER.every(r => owns(p,r))) },
           { id: 'leave', label: 'LEAVE', sub: '' },
         ],
       };
@@ -1822,7 +2094,7 @@ export class GameEngine {
       audio.sfxHeal();
       p.healFlash = 0.45;
       if (optId === 'heal_full') { p.hp = p.maxHp; p.poisonTimer = 0; this.addFloat('FULL HP!', SCREEN_W / 2, 34, 3); }
-      else if (optId === 'heal_mp') { p.mp = p.maxMp; p.potions += 1; this.addFloat('MP + POT', SCREEN_W / 2, 34, 3); }
+      else if (optId === 'heal_mp') { p.mp = p.maxMp; this.receive('potion'); this.addFloat('MP + POT', SCREEN_W / 2, 34, 3); }
       else if (optId === 'heal_free') {
         if (pr) pr.used = true;
         p.hp = Math.min(p.maxHp, p.hp + 2);
@@ -1854,7 +2126,7 @@ export class GameEngine {
         audio.sfxCoin(win);
         if (win) {
           p.gold += 100;
-          p.potions += 1;
+          this.receive('potion');
           if (p.gold >= 200) this.unlockAchievement('rich_raider');
           this.addFloat('JACKPOT!', SCREEN_W / 2, 34, 3);
         } else {
@@ -1882,6 +2154,19 @@ export class GameEngine {
     }
     const tile = this.floor.tiles[fy][fx];
     const key = `${fx},${fy}`;
+    if (this.floor.shortcut?.button === key) {
+      const {x,y} = this.floor.shortcut;
+      for(let i=x;i<=x+12;i++) this.floor.tiles[y][i] = TileType.Empty;
+      delete this.floor.shortcut;
+      this.foundSecret();
+      revealAround(this.floor,p.gx,p.gy,3);
+      audio.sfxGate();
+      return true;
+    }
+    if (tile === TileType.Ascent) {
+      if(this.otherFloor?.floor.level===this.floor.level-1) this.descendFloor(true);
+      return true;
+    }
     if (tile === TileType.Door) {
       if (!this.floor.doorOpening[key]) {
         this.floor.doorOpening[key] = true;
@@ -1950,7 +2235,7 @@ export class GameEngine {
         this.addScore(40);
         this.addFloat('+14G', SCREEN_W / 2, 44, 3);
       } else if (roll < 0.65) {
-        p.potions += 1;
+        this.receive('potion');
         this.addFloat('+POTION', SCREEN_W / 2, 44, 3);
       } else if (roll < 0.85) {
         p.mp = p.maxMp;
@@ -2019,7 +2304,7 @@ export class GameEngine {
     const enemyInFront = this.findEnemyAt(fx, fy);
 
     if (p.attackTimer > 0 || p.exhausted > 0 || p.blockActive) return;
-    const cost = COMBAT.costs[chargeTier];
+    const cost = staminaCost(p,p.weapon,COMBAT.costs[chargeTier]);
     if (p.stamina < cost) {
       this.addFloat('LOW STAMINA', SCREEN_W / 2, 40, 3);
       audio.sfxBump();
@@ -2028,6 +2313,7 @@ export class GameEngine {
     spendStamina(p, cost);
     const light = p.heroClass === 'rogue' ? COMBAT.rogueRecovery : COMBAT.lightRecovery;
     p.attackDur = chargeTier === 2 ? COMBAT.heavyRecovery : chargeTier === 1 ? 0.36 : light;
+    p.attackDur *= weapons[p.weapon].speed ?? 1;
     p.attackTimer = p.attackDur;
     p.attackCombo = chargeTier > 0 ? 2 : (p.attackCombo + 1) % 3;
     p.recoil = chargeTier === 2 ? 0.95 : chargeTier === 1 ? 0.6 : 0.35;
@@ -2044,21 +2330,13 @@ export class GameEngine {
     ) {
       const wKey = `${fx},${fy}`;
       if (!this.floor.wallCracks) this.floor.wallCracks = {};
-      const nextHits = (this.floor.wallCracks[wKey] ?? 0) + (chargeTier === 2 ? 3 : chargeTier === 1 ? 2 : 1);
+      const nextHits = (this.floor.wallCracks[wKey] ?? 0) + (p.weapon === 'mace' || chargeTier === 2 ? 3 : chargeTier === 1 ? 2 : 1);
       if (nextHits >= 3) {
         delete this.floor.wallCracks[wKey];
         this.floor.tiles[fy][fx] = TileType.Empty;
-        this.floor.secretFound = true;
-        p.secrets += 1;
-        this.addScore(300);
-        this.save.totalSecrets += 1;
-        this.save.campShards += 5;
-        writeSave(this.save);
-        this.advanceQuest('crack_secrets', 1);
-        this.unlockAchievement('secret_finder');
+        this.foundSecret();
         revealAround(this.floor, fx, fy, 3);
         audio.sfxWallBreak();
-        audio.sfxSecret();
         this.shake(3.8, 0.3);
         this.screenFlash = 0.45;
         this.screenFlashShade = 3;
@@ -2088,7 +2366,7 @@ export class GameEngine {
         proj.life = 2.0;
         proj.vx = DIR_DX[p.dir] * 6;
         proj.vy = DIR_DY[p.dir] * 6;
-        proj.dmg = p.atk + (chargeTier === 2 ? 12 : 6);
+        proj.dmg = power(p) + (chargeTier === 2 ? 12 : 6);
         audio.sfxParry();
         this.addFloat('DEFLECT!', SCREEN_W / 2, 38, 3);
         this.spawnParticles(SCREEN_W / 2, 48, 10, 3);
@@ -2103,7 +2381,10 @@ export class GameEngine {
       }
       const isCrit = target.state === 'stagger' || Math.random() < Math.min(COMBAT.critCap, p.critChance);
       const mult = COMBAT.attackPower[chargeTier] * (isCrit ? 1.55 : 1);
-      const dmg = Math.round(p.atk * mult * reachMult);
+      const armored = ['skeleton','automaton','golem'].includes(target.kind);
+      const pierce = p.weapon === 'mace' && armored;
+      const close = p.weapon === 'spear' && target === enemyInFront;
+      const dmg = Math.max(1,Math.round(power(p)*mult*reachMult*(close ? 0.65 : 1)) - (armored && !pierce ? 1 : 0) + (pierce ? 3 : 0));
       if (p.passiveRelics.includes('ember_ring') && (chargeTier === 2 || Math.random() < 0.35)) {
         target.burnTimer = 3.5;
         target.burnTick = 0.9;
@@ -2122,6 +2403,7 @@ export class GameEngine {
         false,
         chargeTier === 2 ? `HEAVY ${dmg}!` : undefined
       );
+      if (p.weapon === 'greatsword' && !target.isBoss) interrupt(target,'stagger');
       if (chargeTier === 2 && target.state !== 'dead') {
         this.hitStop = 0.085;
         this.shake(3.4, 0.24);
@@ -2133,7 +2415,7 @@ export class GameEngine {
       // Dual-wield offhand follow-up strike!
       if (this.mode === 'PLAYING' && target.state !== 'dead' && this.isDualWield()) {
         const offMult = p.offhand === 'dagger' ? 0.25 : 0.22;
-        const offDmg = Math.max(2, Math.round(p.atk * offMult));
+        const offDmg = Math.max(2, Math.round(power(p) * offMult));
         if (p.offhand === 'torchblade') {
           target.burnTimer = 3.0;
           target.burnTick = 0.9;
@@ -2146,7 +2428,7 @@ export class GameEngine {
       executeHit(enemyInFront, 1.0);
       // Full charge weapon art also cleaves enemies 1 tile behind if unobstructed!
       if (
-        chargeTier === 2 &&
+        (chargeTier === 2 || p.weapon === 'greatsword') &&
         this.mode === 'PLAYING' &&
         !isTileBlockingMove(this.floor, fx, fy)
       ) {
@@ -2156,7 +2438,7 @@ export class GameEngine {
         }
       }
     } else if (
-      (chargeTier === 2 || p.weapon === 'sunblade' || p.weapon === 'voidblade') &&
+      (chargeTier === 2 || weapons[p.weapon].reach) &&
       !isTileBlockingMove(this.floor, fx, fy)
     ) {
       const reach2 = this.findEnemyAt(fx + DIR_DX[p.dir], fy + DIR_DY[p.dir]);
@@ -2191,9 +2473,9 @@ export class GameEngine {
     e.hp -= dmg;
     e.hitFlash = 0.14;
 
-    if ((e.kind === 'king' || e.kind === 'archon') && e.phase === 1 && e.hp > 0 && e.hp <= e.maxHp * 0.5) {
+    if (e.isBoss && e.phase === 1 && e.hp > 0 && e.hp <= e.maxHp * 0.5) {
       e.phase = 2;
-      e.speed = Math.max(0.45, Math.min(e.speed * 0.78, e.kind === 'archon' ? 0.78 : 0.82));
+      e.speed = Math.max(0.55, e.speed * (e.kind === 'archon' || e.kind === 'king' ? 0.78 : 0.9));
       this.screenFlash = 0.65;
       this.screenFlashShade = 3;
       this.shake(3.8, 0.35);
@@ -2234,7 +2516,7 @@ export class GameEngine {
       if (e.kind === 'mimic') this.unlockAchievement('mimic_slayer');
       if (e.kind === 'warden') this.unlockAchievement('warden_bane');
       if (e.kind === 'king') this.unlockAchievement('crypt_king');
-      if (e.kind === 'sentinel') this.unlockAchievement('frost_breaker');
+      if (e.kind === 'sentinel' && e.isBoss) this.unlockAchievement('frost_breaker');
       if (e.kind === 'automaton') this.unlockAchievement('clock_smasher');
       if (e.kind === 'archon') this.unlockAchievement('void_slayer');
       if (this.player.gold >= 200) this.unlockAchievement('rich_raider');
@@ -2265,9 +2547,17 @@ export class GameEngine {
         this.addFloat(`${e.name} DOWN`, SCREEN_W / 2, 26, 3);
         audio.sfxVictory();
         this.presentUpgradeChoice();
-      } else if (Math.random() < 0.25) {
-        this.player.potions += 1;
-        this.addFloat('+POTION', SCREEN_W / 2, 56, 2);
+      } else {
+        // Each extra flask slows the next drop. In normal mode a dry streak
+        // ends after four kills without supplies, even across floor changes.
+        const p = this.player;
+        p.dryKills = p.potions ? 0 : (p.dryKills ?? 0) + 1;
+        const guaranteed = p.difficulty === 'normal' && p.dryKills >= 4;
+        if (guaranteed || Math.random() < 0.24 / (1 + p.potions)) {
+          this.receive('potion');
+          p.dryKills = 0;
+          this.addFloat('+POTION', SCREEN_W / 2, 56, 2);
+        }
       }
       this.emitHud();
     }
@@ -2364,28 +2654,39 @@ export class GameEngine {
 
   private presentUpgradeChoice(): void {
     const pool: UpgradeChoice[] = [];
-    if (this.player.weapon === 'shortsword') pool.push({ id: 'cleaver', title: 'IRON CLEAVER', desc: '+2 ATK BLADE', icon: 'sword' });
-    else if (this.player.weapon === 'cleaver') pool.push({ id: 'sunblade', title: 'SUNBLADE', desc: '+2 ATK & REACH', icon: 'sword' });
-    else if (this.player.weapon === 'sunblade') pool.push({ id: 'voidblade', title: 'VOIDBLADE', desc: '+2 ATK +CRIT', icon: 'sword' });
-    else if (this.player.weapon === 'voidblade') pool.push({ id: 'frostaxe', title: 'FROST AXE', desc: '+2 ATK CHILL', icon: 'sword' });
-    else if (this.player.weapon === 'frostaxe') pool.push({ id: 'bloodfang', title: 'BLOODFANG', desc: '+1 ATK CRIT KILL', icon: 'sword' });
-    else pool.push({ id: 'sharpen', title: 'BLADE RUNE', desc: '+1 ATK POWER', icon: 'sword' });
+    if (this.player.weapon === 'shortsword')
+      pool.push({ id: 'cleaver', title: 'IRON CLEAVER', desc: '+2 ATK BLADE', icon: 'sword' });
+    else if (this.player.weapon === 'cleaver')
+      pool.push({ id: 'sunblade', title: 'SUNBLADE', desc: '+2 ATK & REACH', icon: 'sword' });
+    else if (this.player.weapon === 'sunblade')
+      pool.push({ id: 'voidblade', title: 'VOIDBLADE', desc: '+2 ATK +CRIT', icon: 'sword' });
+    else if (this.player.weapon === 'voidblade')
+      pool.push({ id: 'frostaxe', title: 'FROST AXE', desc: '+2 ATK CHILL', icon: 'sword' });
+    else if (this.player.weapon === 'frostaxe')
+      pool.push({ id: 'bloodfang', title: 'BLOODFANG', desc: '+1 ATK CRIT KILL', icon: 'sword' });
+    else if (this.player.weapon === 'bloodfang')
+      pool.push({ id: 'sharpen', title: 'BLADE RUNE', desc: '+1 ATK POWER', icon: 'sword' });
 
     const offPool: OffhandKind[] = (['dagger', 'torchblade', 'tower', 'grimoire'] as OffhandKind[]).filter(
-      (o) => o !== this.player.offhand
+      (o) => o !== this.player.offhand,
     );
     if (offPool.length > 0) {
       const o = offPool[Math.floor(Math.random() * offPool.length)];
       pool.push({
         id: `offhand:${o}`,
         title: OFFHAND_META[o].name.toUpperCase(),
-        desc: OFFHAND_META[o].short === 'DW:D' ? 'DUAL-WIELD +25%' : OFFHAND_META[o].short === 'DW:F' ? 'DUAL-WIELD BURN' : 'OFFHAND GEAR',
+        desc:
+          OFFHAND_META[o].short === 'DW:D'
+            ? 'DUAL-WIELD +25%'
+            : OFFHAND_META[o].short === 'DW:F'
+              ? 'DUAL-WIELD BURN'
+              : 'OFFHAND GEAR',
         icon: 'offhand',
       });
     }
 
     const armorPool: ArmorKind[] = (['ironplate', 'shadowcloak', 'dragonscale'] as ArmorKind[]).filter(
-      (a) => a !== this.player.armor
+      (a) => a !== this.player.armor,
     );
     if (armorPool.length > 0) {
       const a = armorPool[Math.floor(Math.random() * armorPool.length)];
@@ -2400,21 +2701,41 @@ export class GameEngine {
     pool.push({ id: 'heart', title: 'VITAL HEART', desc: '+2 MAX HP & HEAL', icon: 'heart' });
 
     const lockedSpell = (['firebolt', 'frost', 'mend', 'thunder'] as SpellId[]).find(
-      (s) => !this.player.spellsUnlocked.includes(s)
+      (s) => !this.player.spellsUnlocked.includes(s),
     );
     if (lockedSpell) {
-      pool.push({ id: `spell:${lockedSpell}`, title: `TOME ${SPELLS[lockedSpell].short}`, desc: SPELLS[lockedSpell].desc, icon: 'spell' });
+      pool.push({
+        id: `spell:${lockedSpell}`,
+        title: `TOME ${SPELLS[lockedSpell].short}`,
+        desc: SPELLS[lockedSpell].desc,
+        icon: 'spell',
+      });
     } else {
       pool.push({ id: 'mana', title: 'ARCANE CORE', desc: '+25 MP & REGEN', icon: 'wand' });
     }
 
-    const lockedRelic = RELIC_ORDER.find((r) => !this.player.passiveRelics.includes(r));
+    const lockedRelic = RELIC_ORDER.find((r) => !owns(this.player, r));
     if (lockedRelic) {
-      pool.push({ id: `relic:${lockedRelic}`, title: RELICS[lockedRelic].short, desc: 'PASSIVE RELIC', icon: 'shield' });
+      pool.push({
+        id: `relic:${lockedRelic}`,
+        title: RELICS[lockedRelic].short,
+        desc: 'PASSIVE RELIC',
+        icon: 'shield',
+      });
     }
 
     this.resetCharge();
-    this.choices = pool.sort(() => Math.random() - 0.5).slice(0, 2);
+    // One offensive and one defensive/utility option. Weapon specialists
+    // can keep their moveset. Never offer an item sitting in the pack.
+    const options = pool.filter(({ id }) => {
+      const gear = id.split(':')[1] ?? id;
+      return !owns(this.player, gear as Item);
+    });
+    const offense = options.filter((c) => isWeapon(c.id) || c.id === 'sharpen' || c.id.startsWith('spell:'));
+    const utility = options.filter((c) => !offense.includes(c));
+    if (!offense.length) offense.push({ id: 'sharpen', title: 'BLADE RUNE', desc: '+1 BASE ATK', icon: 'sword' });
+    const pick = (items: UpgradeChoice[]) => items[Math.floor(Math.random() * items.length)];
+    this.choices = [pick(offense), pick(utility)];
     this.choiceIndex = 0;
     this.overlayCooldown = 0.28;
     this.mode = 'CHOICE';
@@ -2424,22 +2745,17 @@ export class GameEngine {
   private applyChoice(choice: UpgradeChoice): void {
     const p = this.player;
     audio.sfxPickup();
-    if (choice.id === 'cleaver') { p.weapon = 'cleaver'; p.atk += 2; }
-    else if (choice.id === 'sunblade') { p.weapon = 'sunblade'; p.atk += 2; }
-    else if (choice.id === 'voidblade') { p.weapon = 'voidblade'; p.atk += 2; p.critChance += 0.1; }
-    else if (choice.id === 'frostaxe') { p.weapon = 'frostaxe'; p.atk += 2; }
-    else if (choice.id === 'bloodfang') { p.weapon = 'bloodfang'; p.atk += 1; p.critChance += 0.08; }
+    if (isWeapon(choice.id)) this.rewardGear(choice.id);
     else if (choice.id === 'sharpen') { p.atk += 1; }
     else if (choice.id === 'heart') { p.maxHp += 2; p.hp = p.maxHp; }
     else if (choice.id === 'mana') { p.maxMp += 25; p.mp = p.maxMp; p.mpRegen += 3; }
     else if (choice.id.startsWith('offhand:')) {
-      this.equipOffhand(choice.id.slice(8) as OffhandKind);
+      this.rewardGear(choice.id.slice(8) as OffhandKind);
     } else if (choice.id.startsWith('armor:')) {
-      this.equipArmor(choice.id.slice(6) as ArmorKind);
+      this.rewardGear(choice.id.slice(6) as ArmorKind);
     } else if (choice.id.startsWith('relic:')) {
       const r = choice.id.slice(6) as RelicId;
-      if (!p.passiveRelics.includes(r)) p.passiveRelics.push(r);
-      if (r === 'lantern') revealAround(this.floor, p.gx, p.gy, 4);
+      this.gainRelic(r);
     } else if (choice.id.startsWith('spell:')) {
       const sp = choice.id.slice(6) as SpellId;
       if (!p.spellsUnlocked.includes(sp)) p.spellsUnlocked.push(sp);
@@ -2451,48 +2767,67 @@ export class GameEngine {
     this.emitHud();
   }
 
-  private descendFloor(): void {
-    const nextLevel = this.floor.level + 1;
+  private descendFloor(ascending = false): void {
+    const nextLevel = this.floor.level + (ascending ? -1 : 1);
+    const restore = this.otherFloor?.floor.level === nextLevel ? this.otherFloor : undefined;
+    if (ascending && !restore) return;
     if (!this.runEndless && nextLevel > STORY_FLOORS) {
       this.finishVictory();
       return;
     }
     audio.sfxStairs();
-    const nextFloor = generateFloor(
-      nextLevel,
-      this.activeSeed,
-      this.runEndless || nextLevel > STORY_FLOORS,
-      this.player.difficulty,
-      this.player.mutator
-    );
-    this.startTransition(nextFloor.name, () => {
+    const nextFloor =
+      restore?.floor ??
+      generateFloor(
+        nextLevel,
+        this.activeSeed,
+        this.runEndless || nextLevel > STORY_FLOORS,
+        this.player.difficulty,
+        this.player.mutator,
+      );
+    const linked = !this.runEndless && (ascending || this.floor.level % 2 === 1);
+    const region = Math.ceil(nextLevel / 2);
+    this.startTransition(this.runEndless ? nextFloor.name : 'R' + region + ' ' + nextFloor.name, () => {
+      this.otherFloor = linked
+        ? {
+            floor: this.floor,
+            shopItems: this.shopItems,
+            projectiles: this.projectiles,
+            gx: this.player.gx,
+            gy: this.player.gy,
+            dir: this.player.dir,
+          }
+        : undefined;
       this.floor = nextFloor;
-      this.shopItems = [];
+      this.shopItems = restore?.shopItems ?? [];
       this.choices = [];
       this.encounter = null;
       this.encounterIndex = 0;
 
-      this.player.gx = nextFloor.spawnX;
-      this.player.gy = nextFloor.spawnY;
-      this.player.dir = nextFloor.spawnDir;
-      this.player.x = nextFloor.spawnX + 0.5;
-      this.player.y = nextFloor.spawnY + 0.5;
+      this.player.gx = restore?.gx ?? nextFloor.spawnX;
+      this.player.gy = restore?.gy ?? nextFloor.spawnY;
+      this.player.dir = restore?.dir ?? nextFloor.spawnDir;
+      this.player.x = this.player.gx + 0.5;
+      this.player.y = this.player.gy + 0.5;
       this.player.fromX = this.player.x;
       this.player.fromY = this.player.y;
-      this.player.angle = DIR_ANGLE[nextFloor.spawnDir];
+      this.player.angle = DIR_ANGLE[this.player.dir];
       this.player.fromAngle = this.player.angle;
       this.player.moveT = 1;
       this.player.blockActive = false;
-      this.player.invulnTimer = 0.35;
+      if (!restore) this.player.invulnTimer = 0.35;
       this.blockHeld = false;
       this.resetCharge();
-      this.addScore(200);
-      this.player.hp = Math.min(this.player.maxHp, this.player.hp + 1);
-      this.player.mp = this.player.maxMp;
-      this.player.mpReserve = Math.floor(this.player.maxMp / 2);
+      // Revisiting an area never refreshes resources, drops or progression.
+      if (!restore) {
+        this.addScore(200);
+        this.player.hp = Math.min(this.player.maxHp, this.player.hp + 1);
+        this.player.mp = this.player.maxMp;
+        this.player.mpReserve = Math.floor(this.player.maxMp / 2);
+        this.player.poisonTimer = 0;
+      }
       this.player.blockTimer = 0;
-      this.player.poisonTimer = 0;
-      this.projectiles = [];
+      this.projectiles = restore?.projectiles ?? [];
       this.particles = [];
       this.floatingTexts = [];
       this.hitStop = 0;
@@ -2501,9 +2836,13 @@ export class GameEngine {
       this.screenFlash = 0;
       this.lightningFlash = 0;
       this.mode = 'PLAYING';
-      if (nextLevel >= 3) this.advanceQuest('reach_b3', 1);
+      if (!restore && nextLevel >= 3) this.advanceQuest('reach_b3', 1);
       if (nextLevel >= STORY_FLOORS + 1) this.unlockAchievement('endless_delver');
-      audio.setMusicMood(nextLevel, nextFloor.enemies.some((e) => e.isBoss), nextFloor.biome);
+      audio.setMusicMood(
+        nextLevel,
+        nextFloor.enemies.some((e) => e.isBoss),
+        nextFloor.biome,
+      );
       this.updateSave();
       this.emitHud();
     });
@@ -2554,21 +2893,9 @@ export class GameEngine {
   }
 
   private update(dt: number): void {
+    if (this.suspended) return;
     if (this.overlayCooldown > 0) this.overlayCooldown = Math.max(0, this.overlayCooldown - dt);
-    if (!['PAUSED', 'MAP', 'CHOICE', 'ENCOUNTER', 'SHOP'].includes(this.mode)) this.time += dt;
-
-    if (this.mode === 'BOOT') {
-      this.bootTime += dt;
-      if (this.bootTime >= 0.85 && !this.bootChimePlayed) {
-        this.bootChimePlayed = true;
-        audio.sfxBoot();
-      }
-      if (this.bootTime >= 1.85) {
-        this.mode = 'TITLE';
-        this.emitHud();
-      }
-      return;
-    }
+    if (!['PAUSED', 'PACK', 'MAP', 'CHOICE', 'ENCOUNTER', 'SHOP'].includes(this.mode)) this.time += dt;
 
     if (this.toastTimer > 0) {
       this.toastTimer -= dt;
@@ -2607,7 +2934,11 @@ export class GameEngine {
     }
 
     if (this.mode !== 'PLAYING' || this.transitionDir !== 0) return;
+    const previousBeat = Math.floor(this.elapsedSec / 1.25);
     this.elapsedSec += dt;
+    if (this.player.hp <= this.player.maxHp*0.3 && Math.floor(this.elapsedSec / 1.25) !== previousBeat) {
+      audio.sfxHeartbeat();
+    }
 
     // Animate sliding doors!
     for (const key of Object.keys(this.floor.doorOpening)) {
@@ -2745,6 +3076,8 @@ export class GameEngine {
         e.timer -= dt;
         if (e.timer <= 0) {
           const tKind = e.telegraphKind;
+          const [aimX, aimY] = e.aim ?? [p.gx, p.gy];
+          e.aim = undefined;
           // Resolve the announced action, even if the player moved. A parry
           // can replace idle with stagger (or death) inside damagePlayer.
           e.state = 'idle';
@@ -2757,53 +3090,63 @@ export class GameEngine {
               const ang = (k / 8) * Math.PI * 2;
               this.projectiles.push({
                 id: this.nextProjId++,
-                x: e.x, y: e.y,
-                vx: Math.cos(ang) * 3.0, vy: Math.sin(ang) * 3.0,
-                fromPlayer: false, dmg: e.atk, life: 2.4, kind: e.kind === 'sentinel' ? 'frost' : 'orb',
+                x: e.x,
+                y: e.y,
+                vx: Math.cos(ang) * 3.0,
+                vy: Math.sin(ang) * 3.0,
+                fromPlayer: false,
+                dmg: e.atk,
+                life: 2.4,
+                kind: e.kind === 'sentinel' ? 'frost' : 'orb',
               });
             }
             audio.sfxSpellThunder();
             this.shake(2.6, 0.22);
-          } else if (tKind === 'charge' && distGrid > 1) {
-            const dx = Math.sign(p.gx - e.gx);
-            const dy = Math.sign(p.gy - e.gy);
-            const candidates: [number, number][] = [];
-            if (dx !== 0) candidates.push([e.gx + dx, e.gy]);
-            if (dy !== 0) candidates.push([e.gx, e.gy + dy]);
-            for (const [tx, ty] of candidates) {
-              if (!isTileBlockingMove(this.floor, tx, ty) && !this.findEnemyAt(tx, ty) && !this.hasSolidPropAt(tx, ty) && (tx !== p.gx || ty !== p.gy)) {
-                e.gx = tx;
-                e.gy = ty;
+          } else if (tKind === 'charge') {
+            const dx = Math.sign(aimX - e.gx);
+            const dy = Math.sign(aimY - e.gy);
+            // A charge ends at the first obstruction, even on a miss.
+            for (let step = 0; step < 4 && Math.abs(dx) + Math.abs(dy) === 1; step++) {
+              const x = e.gx + dx,
+                y = e.gy + dy;
+              if (x === p.gx && y === p.gy) {
+                this.damagePlayer(e.atk, 'RUSH!', e);
+                if (this.mode !== 'PLAYING') return;
                 break;
               }
-            }
-            if (Math.abs(e.gx - p.gx) + Math.abs(e.gy - p.gy) <= 1) {
-              this.damagePlayer(e.atk, `-${e.atk}`, e);
-              if (this.mode !== 'PLAYING') return;
+              if (isTileBlockingMove(this.floor, x, y) || this.findEnemyAt(x, y) || this.hasSolidPropAt(x, y))
+                break;
+              e.gx = x;
+              e.gy = y;
+              if (x === aimX && y === aimY) break;
             }
           } else if (tKind === 'volley') {
-            if (this.hasLineOfSight(e.x, e.y, p.x, p.y)) {
-              const dx = p.x - e.x;
-              const dy = p.y - e.y;
-              const len = Math.max(0.01, Math.hypot(dx, dy));
-              const baseAng = Math.atan2(dy / len, dx / len);
+            if (this.hasLineOfSight(e.x, e.y, aimX + 0.5, aimY + 0.5)) {
+              const baseAng = Math.atan2(aimY + 0.5 - e.y, aimX + 0.5 - e.x);
               const shots =
-                e.kind === 'archon' && e.phase === 2
+                (e.kind === 'archon' || e.kind === 'automaton') && e.phase === 2
                   ? [-0.28, 0, 0.28]
                   : e.kind === 'cultist' ||
                       e.kind === 'automaton' ||
                       (e.kind === 'king' && e.phase === 2) ||
                       e.kind === 'archon'
-                    ? [-0.18, 0.18]
+                    ? // Keep a center shot. A wide symmetric pair misses
+                      // stationary targets at three tiles and beyond.
+                      [0, (e.pattern ?? 0) % 2 ? 0.26 : -0.26]
                     : [0];
               for (const off of shots) {
                 const ang = baseAng + off;
                 const spd = e.kind === 'wraith' || e.kind === 'sentinel' ? 3.5 : e.kind === 'archon' ? 3.8 : 3.1;
                 this.projectiles.push({
                   id: this.nextProjId++,
-                  x: e.x, y: e.y,
-                  vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd,
-                  fromPlayer: false, dmg: e.atk, life: 2.6, kind: e.kind === 'sentinel' ? 'frost' : 'orb',
+                  x: e.x,
+                  y: e.y,
+                  vx: Math.cos(ang) * spd,
+                  vy: Math.sin(ang) * spd,
+                  fromPlayer: false,
+                  dmg: e.atk,
+                  life: 2.6,
+                  kind: e.kind === 'sentinel' ? 'frost' : 'orb',
                 });
               }
               audio.sfxFireball();
@@ -2819,73 +3162,20 @@ export class GameEngine {
 
       e.actionCooldown -= dt * Math.max(0.7, p.floorCurseSpeed);
       if (e.actionCooldown > 0) continue;
-      if (euclid > 5.8 && !e.isBoss) continue;
-
-      if (distGrid === 1) {
-        e.state = 'windup';
-        if (e.isBoss) {
-          e.telegraphKind = 'slam';
-          e.timer = 0.78;
-          audio.sfxTelegraph();
-        } else {
-          audio.sfxTelegraph();
-          e.timer = e.kind === 'golem' || e.kind === 'automaton' ? 0.78 : e.kind === 'spider' ? 0.44 : 0.56;
-        }
-        continue;
-      }
-
-      if (e.isBoss && distGrid >= 2 && distGrid <= 4 && Math.random() < 0.28) {
-        if ((e.kind === 'king' || e.kind === 'archon') && e.phase === 2) {
-          e.state = 'windup';
-          e.telegraphKind = 'nova';
-          e.timer = 0.85;
-          audio.sfxTelegraph();
-          continue;
-        }
-        if ((e.kind === 'warden' || e.kind === 'sentinel') && this.hasLineOfSight(e.x, e.y, p.x, p.y)) {
-          e.state = 'windup';
-          e.telegraphKind = 'charge';
-          e.timer = 0.72;
-          audio.sfxTelegraph();
-          continue;
-        }
-      }
-
-      if (e.range > 1 && distGrid <= e.range && Math.random() < 0.62 && this.hasLineOfSight(e.x, e.y, p.x, p.y)) {
-        e.state = 'windup';
-        if (e.isBoss) {
-          e.telegraphKind = 'volley';
-          e.timer = 0.74;
-          audio.sfxTelegraph();
-        } else {
-          e.telegraphKind = 'volley';
-          e.timer = 0.65;
-        }
-        continue;
-      }
-
-      const stepOptions: [number, number][] = [];
-      if (p.gx > e.gx) stepOptions.push([1, 0]);
-      else if (p.gx < e.gx) stepOptions.push([-1, 0]);
-      if (p.gy > e.gy) stepOptions.push([0, 1]);
-      else if (p.gy < e.gy) stepOptions.push([0, -1]);
-      // Sidestep fallback so bosses/melee foes navigate cleanly around pillars
-      if (stepOptions.length === 1) {
-        const [ox, oy] = stepOptions[0];
-        stepOptions.push([oy, ox], [-oy, -ox]);
-      }
-
-      for (const [dx, dy] of stepOptions) {
-        const nx = e.gx + dx;
-        const ny = e.gy + dy;
-        if (nx === p.gx && ny === p.gy) break;
-        if (!isTileBlockingMove(this.floor, nx, ny) && !this.findEnemyAt(nx, ny) && !this.hasSolidPropAt(nx, ny)) {
-          e.gx = nx;
-          e.gy = ny;
-          break;
-        }
-      }
-      e.actionCooldown = e.speed * 0.85;
+      if (euclid > (e.isBoss ? 7 : 5.8)) continue;
+      const visible = this.hasLineOfSight(e.gx + 0.5, e.gy + 0.5, p.gx + 0.5, p.gy + 0.5);
+      const cue = planEnemy(
+        e,
+        p,
+        visible,
+        (x, y) =>
+          (x !== p.gx || y !== p.gy) &&
+          !isTileBlockingMove(this.floor, x, y) &&
+          !this.findEnemyAt(x, y) &&
+          !this.hasSolidPropAt(x, y),
+      );
+      if (cue === 'attack') audio.sfxTelegraph();
+      if (cue === 'stalk') audio.sfxStalk();
     }
 
     const liveBoss = this.floor.enemies.find((e) => e.isBoss && e.state !== 'dead');
@@ -2976,11 +3266,12 @@ export class GameEngine {
       floorName: this.floor.name,
       biome: this.floor.biome,
       seed: this.floor.seed,
-      isEndless: this.floor.isEndless,
-      heroClass: this.player.heroClass,
+      isEndless: this.mode === 'CLASS_SELECT' ? this.selectEndless : this.floor.isEndless,
+      heroClass: this.mode === 'CLASS_SELECT' ? this.classCursor : this.player.heroClass,
       difficulty:
         this.mode === 'PLAYING' ||
         this.mode === 'PAUSED' ||
+        this.mode === 'PACK' ||
         this.mode === 'MAP' ||
         this.mode === 'CHOICE' ||
         this.mode === 'SHOP' ||
@@ -2990,6 +3281,7 @@ export class GameEngine {
       mutator:
         this.mode === 'PLAYING' ||
         this.mode === 'PAUSED' ||
+        this.mode === 'PACK' ||
         this.mode === 'MAP' ||
         this.mode === 'CHOICE' ||
         this.mode === 'SHOP' ||
@@ -3011,10 +3303,11 @@ export class GameEngine {
       score: this.player.score,
       keys: this.player.keys,
       potions: this.player.potions,
+      quick: this.player.pack.quick.map(id=>describe(id)[0]+' '+countItem(this.player.pack,id)),
       weapon: this.player.weapon,
       offhand: this.player.offhand,
       armor: this.player.armor,
-      atk: this.player.atk,
+      atk: power(this.player),
       def: this.getArmorDef(),
       critChance: Math.min(COMBAT.critCap, this.player.critChance),
       kills: this.player.kills,
@@ -3045,13 +3338,10 @@ export class GameEngine {
         (e) => e.isBoss && e.state !== 'dead' && Math.hypot(e.x - this.player.x, e.y - this.player.y) < 6.5
       ) ?? null;
 
-    const titleCamX = this.floor.spawnX + 0.5;
-    const titleCamY = this.floor.spawnY + 0.5;
-    const titleCamAngle = -Math.PI / 2 + Math.sin(this.time * 0.45) * 0.42;
 
     this.renderer.render(this.ctx, {
       mode: this.mode,
-      bootTime: this.bootTime,
+      menu: this.menu,
       floor: this.floor,
       player: this.player,
       projectiles: this.projectiles,
@@ -3069,10 +3359,6 @@ export class GameEngine {
       shopIndex: this.shopIndex,
       encounter: this.encounter,
       encounterIndex: this.encounterIndex,
-      classCursor: this.classCursor,
-      selectEndless: this.selectEndless,
-      selectDifficulty: this.selectDifficulty,
-      selectMutator: this.selectMutator,
       victoryChoice: this.victoryChoice,
       toastText: this.toastText,
       toastTimer: this.toastTimer,
@@ -3081,9 +3367,6 @@ export class GameEngine {
       transitionLabel: this.transitionLabel,
       save: this.save,
       elapsedSec: this.elapsedSec,
-      titleCamX,
-      titleCamY,
-      titleCamAngle,
       screenFlash: this.screenFlash,
       screenFlashShade: this.screenFlashShade,
       ghosting: this.ghosting,

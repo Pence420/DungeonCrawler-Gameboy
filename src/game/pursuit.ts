@@ -28,13 +28,17 @@ export function planEnemy(e: Enemy, p: PlayerState, visible: boolean, free: Free
   const enraged = e.phase === 2;
   const watched = -(dx * DIR_DX[p.dir] + dy * DIR_DY[p.dir]) > Math.hypot(dx, dy) * 0.7;
   e.actionCooldown = e.speed * 0.65;
-  if (visible) e.lastSeen = [p.gx, p.gy];
+  if (visible) {
+    e.lastSeen = [p.gx, p.gy];
+    e.investigating = 0;
+  }
   if (!e.lastSeen) return;
   const attack = (kind: Enemy['telegraphKind'], duration: number) => {
     e.aim = [p.gx, p.gy];
     e.pattern = turn + 1;
     e.state = 'windup';
     e.timer = duration;
+    e.windupDuration = duration;
     e.telegraphKind = kind;
     return 'attack' as const;
   };
@@ -83,4 +87,28 @@ export function planEnemy(e: Enemy, p: PlayerState, visible: boolean, free: Free
   [e.gx, e.gy] = next;
   e.actionCooldown = e.speed * (stalking ? 0.52 : 0.85);
   if (stalking) return 'stalk';
+}
+
+// Sound travels through open corridors. Only the source cell is remembered.
+export function alertNearby(enemies: Enemy[], x: number, y: number, range: number, open: Free) {
+  const queue = [{ x, y, distance: 0 }];
+  const seen = new Set([x + ',' + y]);
+  let heard = 0;
+  for (const cell of queue) {
+    const listener = enemies.find(e => e.gx === cell.x && e.gy === cell.y && e.state === 'idle' && !e.isBoss);
+    if (listener && cell.distance > 1) {
+      listener.lastSeen = [x,y];
+      listener.investigating = 10;
+      heard++;
+    }
+    if (cell.distance >= range) continue;
+    for (let d=0; d<4; d++) {
+      const nx = cell.x + DIR_DX[d], ny = cell.y + DIR_DY[d];
+      const key = nx + ',' + ny;
+      if (seen.has(key) || !open(nx,ny)) continue;
+      seen.add(key);
+      queue.push({x:nx, y:ny, distance:cell.distance+1});
+    }
+  }
+  return heard;
 }

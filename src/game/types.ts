@@ -298,12 +298,17 @@ export interface Enemy {
   burnTick?: number;
   shockTimer?: number;
   resolute?: boolean;
+  armorBroken?: boolean;
+  windupDuration?: number;
+  strikeTime?: number;
+  investigating?: number;
   aim?: [number, number];
   lastSeen?: [number, number];
   pattern?: number;
   retreated?: boolean;
   telegraphKind?: 'slam' | 'volley' | 'charge' | 'nova';
   animPhase: number;
+  eliteLoot?: Item[];
   isBoss?: boolean;
   xpGold: number;
   range: number;
@@ -320,6 +325,7 @@ export type PropKind =
   | 'altar'
   | 'altar_used'
   | 'merchant'
+  | 'npc_keeper'
   | 'npc_smith'
   | 'npc_healer'
   | 'npc_gambler'
@@ -404,7 +410,7 @@ export interface ShopItem {
   sold?: boolean;
 }
 
-export type EncounterKind = 'altar' | 'smith' | 'healer' | 'gambler' | 'lore';
+export type EncounterKind = 'keeper' | 'altar' | 'smith' | 'healer' | 'gambler' | 'lore';
 
 export interface EncounterOption {
   id: string;
@@ -511,30 +517,35 @@ export const WEAPON_META: Record<WeaponKind, GearMeta> = {
   staff: { name: 'Ash staff', short: 'STAF', descEn: 'Spell boost', descId: 'Spell boost' },
   shortsword: { name: 'Short Sword', short: 'SWORD', descEn: 'Balanced blade', descId: 'Pedang seimbang' },
   cleaver: { name: 'Iron Cleaver', short: 'CLVR', descEn: '+2 ATK heavy chop', descId: '+2 ATK tebasan berat' },
-  sunblade: { name: 'Sunblade', short: 'SUNB', descEn: '+2 ATK, reach 2', descId: '+2 ATK, jangkauan 2' },
-  voidblade: { name: 'Voidblade', short: 'VOID', descEn: '+2 ATK, reach 2, +crit', descId: '+2 ATK, jangkauan 2, +crit' },
-  frostaxe: { name: 'Frost Axe', short: 'FRAX', descEn: '+2 ATK, chills foes', descId: '+2 ATK, membekukan' },
-  bloodfang: { name: 'Bloodfang', short: 'BFNG', descEn: '+1 ATK, crit kill heals', descId: '+1 ATK, kill kritis +1 HP' },
+  sunblade: { name: 'Sunblade', short: 'SUNB', descEn: '+3 ATK, heavy burns', descId: '+3 ATK, bakar' },
+  voidblade: { name: 'Voidblade', short: 'VOID', descEn: '+5 ATK, reach 2, +6% crit', descId: '+5 ATK, jarak 2, +6% kritis' },
+  frostaxe: { name: 'Frost Axe', short: 'FRAX', descEn: '+5 ATK, heavy freezes', descId: '+5 ATK, membekukan' },
+  bloodfang: { name: 'Bloodfang', short: 'BFNG', descEn: '+3 ATK, crit kill heals', descId: '+3 ATK, kill kritis +1 HP' },
 };
 
 export const OFFHAND_META: Record<OffhandKind, GearMeta> = {
   buckler: { name: 'Buckler', short: 'BKLR', descEn: 'Standard guard/parry', descId: 'Tameng standar' },
   tower: { name: 'Tower Shield', short: 'TOWR', descEn: '+DEF & wide parry', descId: '+DEF & parry lebar' },
-  dagger: { name: 'Twin Dagger', short: 'DW:D', descEn: 'Dual-wield +25% hit', descId: 'Dual-wield +25% DMG' },
+  dagger: { name: 'Twin Dagger', short: 'DW:D', descEn: '+10% crit / +20% hit', descId: '+10% kritis / +20% serangan' },
   grimoire: { name: 'Grimoire', short: 'TOME', descEn: '+30% MP regen, +20% spell', descId: '+30% MP regen, +20% sihir' },
-  torchblade: { name: 'Ember Blade', short: 'DW:F', descEn: 'Dual-wield burn slash', descId: 'Dual-wield tebasan api' },
+  torchblade: { name: 'Ember Blade', short: 'DW:F', descEn: '+15% hit / burn', descId: '+15% serangan / bakar' },
 };
 
 export const ARMOR_META: Record<ArmorKind, GearMeta> = {
   tunic: { name: 'Tunic', short: 'TUNC', descEn: 'Light starter cloth', descId: 'Kain ringan awal' },
   leather: { name: 'Leather Mail', short: 'LTHR', descEn: '+2 Max HP, +stamina', descId: '+2 Max HP, +stamina' },
-  ironplate: { name: 'Iron Plate', short: 'IRON', descEn: '-1 incoming damage', descId: '-1 damage masuk' },
+  ironplate: { name: 'Iron Plate', short: 'IRON', descEn: '-1 DMG / slower STA', descId: '-1 DMG / STA lambat' },
   shadowcloak: { name: 'Shadow Cloak', short: 'SHDW', descEn: '+12% crit, no poison', descId: '+12% crit, kebal racun' },
-  dragonscale: { name: 'Dragonscale', short: 'DRGN', descEn: '-1 DMG, +2 HP, no psn', descId: '-1 DMG, +2 HP, kebal' },
+  dragonscale: { name: 'Dragonscale', short: 'DRGN', descEn: '-1 DMG +2 HP / poison ward / slower STA', descId: '-1 DMG +2 HP / kebal racun / STA lambat' },
 };
 
 export interface PlayerState {
+  gearVersion?: number;
   pack: Pack;
+  stepStrike?: number;
+  bloodied?: WeaponKind;
+  dents?: number;
+  keeperRescued?: boolean;
   heroClass: HeroClassId;
   difficulty: DifficultyId;
   mutator: MutatorId;

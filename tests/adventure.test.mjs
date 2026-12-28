@@ -67,7 +67,7 @@ test('ring, amulet, armor and offhand persist without duplicate stats', () => {
   const { g, p } = arena();
   for (const id of ['thorn', 'wisp', 'ironplate', 'tower']) g.receive(id);
   open(g);
-  for (let i = 0; i < 4; i++) act(g, 1);
+  for (const id of ['thorn','wisp','ironplate','tower']) act(g, p.pack.slots.findIndex(s => s.id === id));
   assert.deepEqual(worn(p).slice(0, 5), ['shortsword', 'tower', 'ironplate', 'thorn', 'wisp']);
   assert.ok(g.isPoisonImmune());
   assert.equal(countItem(p.pack, 'leather'), 1);
@@ -156,6 +156,7 @@ test('every item and weapon has a nonempty four-shade sprite', () => {
     ...Object.keys(ARMOR_META),
     ...Object.keys(OFFHAND_META),
     ...Object.keys(RELICS),
+    'broth', 'bile', 'rivet', 'spur', 'chalice', 'bell',
     'reed',
     'thorn',
     'wisp',
@@ -332,28 +333,108 @@ test('no duplicate boon stats or ring power after repeated equip cycles', () => 
   g.receive('thorn');
   open(g);
   for (let i = 0; i < 10; i++) {
-    act(g, 2);
+    act(g, p.pack.slots.findIndex(s => s.id === 'thorn'));
+    assert.equal(p.pack.ring, 'thorn');
     act(g, 15);
   }
   assert.equal(p.atk, atk);
   assert.equal(countItem(p.pack, 'thorn'), 1);
 });
 
-test('the unique charm is only in B5 and region returns never regenerate it', () => {
+test('the B5 charm requires defeating the King and cannot be claimed twice on return', () => {
   const g = play(5);
-  for (let i = 1; i <= 10; i++) {
-    const f = generateFloor(i, 'RUN4');
-    assert.equal(f.props.filter((pr) => pr.item === 'wisp').length, i === 5 ? 1 : 0);
-  }
-  const charm = g.floor.props.find((pr) => pr.item === 'wisp');
-  g.collectPickupAt(charm.gx, charm.gy);
+  assert.ok(!g.floor.props.some(pr => pr.item === 'wisp'));
+  const king = g.floor.enemies.find(e => e.isBoss);
+  g.damageEnemy(king, king.hp, false);
+  g.applyChoice(g.choices.find(c => c.id === 'gear:wisp'));
+  assert.equal(g.player.pack.amulet, 'wisp');
   g.descendFloor();
   tick(g, 48);
   g.descendFloor(true);
   tick(g, 48);
-  assert.equal(countItem(g.player.pack, 'wisp'), 1);
-  assert.equal(
-    g.floor.props.some((pr) => pr.item === 'wisp'),
-    false,
-  );
+  assert.equal(g.floor.level, 5);
+  assert.equal(g.floor.enemies.find(e => e.isBoss).state, 'dead');
+  assert.equal(g.player.pack.amulet, 'wisp');
+  assert.equal(countItem(g.player.pack, 'wisp'), 0);
+});
+
+test('axe swaps with the exact sword cell through save, full bag and REMOVE', () => {
+  const { g, p } = arena();
+  g.receive('axe');
+  for (let i = 0; i < 10; i++) g.receive('knife');
+  open(g);
+  act(g, 1);
+  assert.equal(p.weapon, 'axe');
+  assert.equal(p.pack.slots[1].id, 'shortsword');
+  assert.equal(p.pack.slots.length, 12);
+  tap(g, 'b');
+  g.saveRunToSlot(0, 'axe');
+  g.loadRunFromSlot('slot_0');
+  open(g);
+  for (const slot of [1, 12]) {
+    assert.equal(countItem(g.player.pack, 'shortsword'), 1);
+    act(g, slot);
+    assert.equal(g.player.weapon, 'shortsword');
+    assert.equal(g.player.atk, 7);
+    assert.equal(countItem(g.player.pack, 'shortsword'), 0);
+    assert.equal(g.player.pack.slots[1].id, 'axe');
+    act(g, 1);
+  }
+  assert.equal(g.floor.props.length, 0);
+});
+
+test('legacy equipped axes recover a single starter sword', () => {
+  const { g, p } = arena();
+  g.wear('axe');
+  g.saveRunToSlot(0, 'legacy');
+  for (let pass = 0; pass < 2; pass++) {
+    g.loadRunFromSlot('slot_0');
+    assert.equal(countItem(g.player.pack, 'shortsword'), 1);
+    g.saveRunToSlot(0, 'updated');
+  }
+});
+
+test('keeper only runs the B2 lift after a paid rescue, including after reloading', () => {
+  const g = play();
+  g.floor.enemies = [];
+  const keeper = () => g.floor.props.find((pr) => pr.kind === 'npc_keeper');
+  function talk() {
+    const npc = keeper();
+    if (g.floor.level === 1) {
+      const north = npc.gy === 2;
+      Object.assign(g.player, { gx: npc.gx, gy: npc.gy + (north ? 1 : -1), dir: north ? 0 : 2 });
+    } else Object.assign(g.player, { gx: npc.gx - 1, gy: npc.gy, dir: 1 });
+    tap(g);
+    assert.equal(g.encounter.kind, 'keeper');
+    tick(g, 24);
+  }
+  const initial = g.player.potions;
+  talk();
+  tap(g, 'b');
+  assert.equal(g.player.potions, initial);
+  talk();
+  tap(g);
+  assert.equal(g.player.potions, initial - 1);
+  assert.equal(keeper(), undefined);
+  g.saveRunToSlot(0, 'keeper');
+  g.loadRunFromSlot('slot_0');
+  g.descendFloor();
+  tick(g, 52);
+  assert.equal(g.floor.level, 2);
+  assert.ok(keeper());
+  talk();
+  tap(g);
+  tick(g, 52);
+  assert.equal(g.floor.level, 3);
+  assert.equal(g.otherFloor, undefined);
+  assert.ok(g.floor.enemies.some((e) => e.kind === 'warden'));
+});
+
+test('a full pack leaves an incoming boss weapon on the ground, preserving the equipped sword', () => {
+  const { g, p } = arena();
+  for (let i = 1; i < 12; i++) g.receive('knife');
+  g.applyChoice({ id: 'cleaver', title: 'CLEAVER' });
+  assert.equal(p.weapon, 'shortsword');
+  assert.equal(g.floor.props[0].item, 'cleaver');
+  assert.equal(p.pack.slots.length, 12);
 });

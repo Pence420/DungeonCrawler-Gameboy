@@ -1,3 +1,4 @@
+import { commonWeapons, eliteRewards, supplies } from './inventory';
 import {
   BiomeId,
   DIR_DX,
@@ -654,14 +655,21 @@ function addWing(f: FloorData, solid: (kind: Prop['kind']) => boolean) {
     prop('plate', px, py);
     for (const k of switches) f.gateLinks[k] = [gate];
   } else {
-    prop('loot', lx, ly + 1, pick(['salt', 'mystery', 'tonic'] as const));
+    prop('loot', lx, ly + 1, pick(['salt', 'mystery', 'tonic', 'bile'] as const));
     f.tiles[py][px] = TileType.Trap;
     f.trapTimers[px + ',' + py] = rng() * 2.4;
   }
   const [wx, wy] = next();
-  prop('loot', wx, wy, pick(['knife', 'staff', 'spear', 'axe', 'mace', 'greatsword'] as const));
+  const starter = pick(commonWeapons);
+  const tier = f.isEndless ? (f.level % 3 === 0 ? -1 : f.level % eliteRewards.length)
+    : [2, 4, 7, 9].indexOf(f.level);
+  if (f.level === 1 && !f.isEndless) prop('loot', wx, wy, starter);
+  else if (tier < 0) prop('gold', wx, wy);
+  // Keep the corner entrances and the hidden bypass on the rim clear.
+  // Both sides of this wall have a route through the center of the room.
+  if (!f.isEndless && f.level === 1) prop('npc_keeper', wx, wy === 3 ? wy - 1 : wy + 1);
   const [ex, ey] = next();
-  prop('loot', ex + 1, ey + 1, pick(['reed', 'opal', 'thorn', 'tonic', 'mystery'] as const));
+  prop('loot', ex + 1, ey + 1, pick(supplies));
   const [bx, by] = next();
   f.enemies.push(makeEnemy(pick(pool), ex, ey, f.level, rng), makeEnemy(pick(pool), bx, by, f.level, rng));
   // A bone trail points to an ordinary-looking stone. No map reveal through it.
@@ -676,22 +684,37 @@ function addWing(f: FloorData, solid: (kind: Prop['kind']) => boolean) {
   open(cache, mid);
   prop('bones', vx, mid);
   f.veil = { wall: wallX + ',' + mid, cells: [cache + ',' + mid] };
-  const rare =
-    f.level < 4
-      ? (['cleaver', 'reed', 'opal', 'thorn'] as const)
-      : f.level < 7
-        ? (['sunblade', 'thorn', 'opal'] as const)
-        : (['voidblade', 'frostaxe', 'bloodfang'] as const);
-  prop('loot', cache, mid, f.level === 5 ? 'wisp' : pick(rare));
-  // Guard the optional weapon room in later regions. Use a separate roll
-  // so adding this fight does not move the wing, its switches or its loot.
-  if (!f.isEndless && [4, 7, 9].includes(f.level)) {
-    const guard = f.level === 4 ? 'skeleton' : f.level === 7 ? 'wraith' : 'golem';
-    f.enemies.push(makeEnemy(guard, wx, wy - 1, f.level, rng));
+  // Sealed caches reward exploration without bypassing an elite or boss.
+  prop('loot', cache, mid, pick(['reed', 'rivet', 'thorn', 'chalice', 'broth'] as const));
+  if (tier >= 0) {
+    const kind = (['skeleton', 'wraith', 'cultist', 'golem'] as const)[tier];
+    const guard = makeEnemy(kind, wx, wy, f.level, rng);
+    guard.hp = guard.maxHp = Math.round(guard.maxHp * 1.4);
+    guard.speed *= 0.9;
+    guard.xpGold += 12;
+    // Roll once at generation. Reloading a fight can't reroll its loot.
+    const rewards = eliteRewards[tier];
+    const start = Math.floor(rng() * rewards.length);
+    guard.eliteLoot = [...rewards.slice(start), ...rewards.slice(0, start)];
+    f.enemies.push(guard);
   }
   anchorWallProps(f);
   revealAround(f, f.spawnX, f.spawnY, 2);
 }
+export function meetKeeper(floor: FloorData) {
+  if (floor.level !== 2 || floor.isEndless || floor.props.some(p => p.kind === 'npc_keeper')) return;
+  // The east edge of the spawn room ends at x+2. Keep the return
+  // stairs (same x, spawnY) and all westbound paths clear.
+  const x = floor.spawnX + 2;
+  const y = [floor.spawnY + 1, floor.spawnY - 1].find(row =>
+    !floor.enemies.some(e => e.state !== 'dead' && e.gx === x && e.gy === row) &&
+    !floor.props.some(p => p.gx === x && p.gy === row)
+  );
+  if (y === undefined) return;
+  floor.tiles[y][x] = TileType.Empty;
+  floor.props.push(makeProp('npc_keeper', x, y));
+}
+
 export function generateFloor(
   level: number,
   seed = 'STORY1',

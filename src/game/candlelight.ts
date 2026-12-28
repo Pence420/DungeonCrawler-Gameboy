@@ -73,14 +73,17 @@ function sprite(key: string, size: number, paint: (x: number, y: number) => numb
   return result;
 }
 
-export function buckler() {
-  return sprite('shield', 48, (x, y) => {
+export function buckler(dents = 0) {
+  return sprite('shield' + dents, 48, (x, y) => {
     const u = (x - 24) * 1.16,
       v = y - 24,
       r = Math.hypot(u, v);
     const shade = (u + v) / Math.max(1, r);
     const n = grain(x, y);
     if (r >= 24) return -1;
+    if (dents >= 1 && Math.abs(u-8+v*0.18)<1.2 && v < -7) return 4;
+    if (dents >= 2 && Math.abs(u+11-v*0.34)<1 && v < 9) return 0;
+    if (dents >= 3 && Math.abs(u+v-2)<1 && v < 4) return 5;
     if (r > 23 || Math.abs(r - 19) < 0.9 || Math.abs(r - 8) < 1) return 0;
     if (r > 20 || r < 8) {
       const edge = r > 22 || (r < 7 && r > 6);
@@ -150,4 +153,29 @@ export function heldWeapon(id: WeaponKind) {
     const glint = (t + u * 0.8) % 17 < 3 ? 2 : 0;
     return Math.max(4, Math.min(11, (u < 0 ? 9 : 6) + glint + worn));
   });
+}
+
+// Rotate around the grip so a strike returns to the same resting hand.
+// Inverse sampling avoids holes along a one-pixel edge when the blade turns.
+export function drawWeapon(
+  fb: Uint8Array, width: number, height: number, id: WeaponKind,
+  handX: number, handY: number, angle: number, scale: number, bloody: boolean,
+) {
+  const blade = heldWeapon(id);
+  const cos = Math.cos(angle) / scale, sin = Math.sin(angle) / scale;
+  const radius = Math.ceil(70 * scale);
+  const left = Math.max(0, Math.floor(handX-radius));
+  const right = Math.min(width,Math.ceil(handX+radius));
+  for (let y=Math.max(0,Math.floor(handY-radius)); y<height; y++) {
+    for (let x=left; x<right; x++) {
+      const dx=x-handX, dy=y-handY;
+      const u=Math.round(47+dx*cos+dy*sin);
+      const v=Math.round(49-dx*sin+dy*cos);
+      if(u<0 || u>=blade.w || v<0 || v>=blade.h) continue;
+      let c=blade.data[v*blade.w+u];
+      if(c<0) continue;
+      if(bloody && c>=5 && c<11 && v<35 && grain(u,v)>0.48+v*0.012) c=grain(v,u)>0.62?20:19;
+      fb[y*width+x]=c;
+    }
+  }
 }

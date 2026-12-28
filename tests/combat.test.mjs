@@ -255,7 +255,8 @@ test('a heavy counter fits the parry window and cannot extend boss stagger', () 
 
 test('heavy cleaves a line of enemies but cannot reach through a solid tile', () => {
   const {g,e} = arena();
-  const second = makeEnemy('skeleton', 6, 4, 3);
+  // Keep the line intact while charging, independent of randomized AI timing.
+  const second = makeEnemy('skeleton', 6, 4, 3, () => 0.5);
   g.floor.enemies.push(second);
   g.handleButtonDown('a');
   tick(g, 50);

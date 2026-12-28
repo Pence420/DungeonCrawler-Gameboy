@@ -104,7 +104,8 @@ test('boss offers offense plus utility, never duplicate equipment', () => {
   const { g, p } = arena();
   p.weapon = 'staff';
   p.spellsUnlocked = ['mend', 'firebolt', 'frost', 'thunder'];
-  g.presentUpgradeChoice();
+  g.receive('sunblade');
+  g.presentUpgradeChoice(g.floor.enemies[0]);
   assert.equal(g.choices.length, 2);
   assert.equal(g.choices[0].id, 'sharpen');
   assert.notEqual(g.choices[1].id, 'sharpen');
@@ -169,5 +170,75 @@ test('a stationary player cannot idle between a pair of shots at maximum range',
     const { g, p, e } = ranged(kind);
     tick(g, 120);
     assert.ok(p.hp < p.maxHp, kind);
+  }
+});
+
+test('sound travels around a corner, stops at closed doors and loses a quiet player', () => {
+  const { g, e, p } = arena('knight', 'skeleton');
+  for (const row of g.floor.tiles) row.fill(TileType.Brick);
+  for (const [x, y] of [
+    [6, 6],
+    [6, 5],
+    [6, 4],
+    [7, 4],
+    [8, 4],
+    [9, 4],
+  ])
+    g.floor.tiles[y][x] = TileType.Empty;
+  Object.assign(e, { gx: 9, gy: 4, x: 9.5, y: 4.5, actionCooldown: 0 });
+  g.floor.tiles[4][7] = TileType.Door;
+  g.makeNoise(7);
+  assert.equal(e.lastSeen, undefined);
+  g.floor.tiles[4][7] = TileType.Empty;
+  g.makeNoise(4);
+  assert.equal(e.lastSeen, undefined);
+  g.makeNoise(7);
+  assert.deepEqual(e.lastSeen, [6, 6]);
+  tick(g, 1);
+  assert.equal(e.gx, 8);
+  g.floor.tiles[4][7] = TileType.Door;
+  tick(g, 610);
+  assert.equal(e.lastSeen, undefined);
+  assert.equal(e.gx, 8);
+  assert.equal(p.hp, p.maxHp);
+});
+
+test('axe sweep hits flanks once, spear thrust respects cover and mace shatters armor', () => {
+  const { g, e, p } = arena('knight', 'golem');
+  g.wear('axe');
+  const side = { ...e, id: e.id + 1, gx: 7, gy: 6 };
+  const rear = { ...e, id: e.id + 2, gy: 7 };
+  g.floor.enemies.push(side, rear);
+  g.performPrimaryAction(2);
+  assert.ok(side.hp < side.maxHp && e.hp < e.maxHp);
+  assert.equal(rear.hp, rear.maxHp);
+  assert.equal(p.stamina, 59);
+  const s = arena();
+  s.g.wear('spear');
+  s.e.gy = 3;
+  s.g.floor.tiles[4][6] = TileType.Door;
+  s.g.performPrimaryAction(2);
+  assert.equal(s.e.hp, s.e.maxHp);
+  s.g.floor.tiles[4][6] = TileType.Empty;
+  s.p.attackTimer = 0;
+  s.g.performPrimaryAction(2);
+  assert.ok(s.e.hp < s.e.maxHp);
+  const m = arena();
+  m.g.wear('mace');
+  m.g.performPrimaryAction(2);
+  assert.equal(m.e.armorBroken, true);
+});
+
+test('knife step strike requires a successful sidestep and expires in simulation time', () => {
+  for (const delay of [0, 22]) {
+    const { g, p, e } = arena();
+    g.wear('knife');
+    p.critChance = 0;
+    e.gx = 7;
+    tap(g, 'strafeRight');
+    tick(g, delay);
+    tap(g);
+    assert.equal(e.maxHp - e.hp, delay === 0 ? 9 : 6);
+    assert.equal(p.stepStrike, 0);
   }
 });

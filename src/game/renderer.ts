@@ -1,4 +1,4 @@
-import { buckler, candlelight, grain, heldWeapon, surface } from './candlelight';
+import { buckler, candlelight, grain, drawWeapon, surface } from './candlelight';
 import { icon, weaponArt } from './gearArt';
 import {
   idGrade,
@@ -393,7 +393,11 @@ export class DungeonRenderer {
       const tx = Math.floor((this.w - tw) / 2);
       const topY = st.mode === 'PLAYING' ? 12 : 3;
       const slide = st.toastTimer > 2.4 ? Math.floor((2.7 - st.toastTimer) * 40 - 12) : topY;
-      const ry = Math.min(topY, slide);
+      // A notification must not hide an attack cue or the elite marker.
+      const danger = st.mode === 'PLAYING' && (st.bossActive || floor.enemies.some(e =>
+        e.state === 'windup' || (e.eliteLoot && e.state !== 'dead' && Math.hypot(e.x - player.x, e.y - player.y) < 6)
+      ));
+      const ry = danger ? VIEW_H - (st.prompt ? 26 : 13) : Math.min(topY, slide);
       this.drawBox(tx, ry, tw, 11, 0, 3, 2);
       drawPixelText(this.fb, this.w, SCREEN_H, st.toastText, this.w / 2, ry + 3, 3, 1, undefined, 'center');
     }
@@ -850,10 +854,14 @@ export class DungeonRenderer {
       frozen?: boolean;
       burning?: boolean;
       shocked?: boolean;
+      elite?: boolean;
       hpRatio?: number;
       emissive?: boolean;
       flame?: boolean;
       eyeRow?: number;
+      wounds?: number;
+      armorBroken?: boolean;
+      windupDuration?: number;
     }
 
     const list: DrawItem[] = [];
@@ -896,6 +904,12 @@ export class DungeonRenderer {
         case 'merchant':
           sprite = Math.floor(time * 2.4) % 2 === 0 ? SPRITES.merchant_0 : SPRITES.merchant_1;
           scale = 0.84; vOffset = 0.11; emissive = true; break;
+        case 'npc_keeper':
+          sprite = SPRITES.npc_keeper;
+          scale = floor.level === 1 ? 0.59 : 0.83;
+          vOffset = floor.level === 1 ? 0.23 : 0.1;
+          emissive = true;
+          break;
         case 'npc_smith':
           sprite = SPRITES.npc_smith; scale = 0.84; vOffset = 0.11; emissive = true; break;
         case 'npc_healer':
@@ -988,6 +1002,20 @@ export class DungeonRenderer {
         scale = 1.1; vOffset = -0.02 + Math.sin(time * 3.5) * 0.03;
       }
 
+      // The windup is tied to the simulated attack clock, including slow
+      // slams. A brief follow-through keeps the actual impact legible.
+      if (e.state === 'windup') {
+        const progress = 1 - Math.min(1, e.timer / (e.windupDuration ?? 0.78));
+        const pull = Math.sin(Math.PI * 0.5 * progress);
+        const rush = e.telegraphKind === 'charge';
+        if (e.kind === 'spider' && progress > 0.2) sprite = SPRITES.spider_rear;
+        scale *= 1 - pull * (rush ? 0.18 : 0.08);
+        vOffset += pull * (rush ? 0.09 : -0.055);
+      } else if (e.strikeTime && e.state === 'idle') {
+        const strike = e.strikeTime / 0.24;
+        scale *= 1 + strike * 0.19;
+        vOffset += strike * 0.075;
+      }
       const dx = e.x - camX;
       const dy = e.y - camY;
       list.push({
@@ -996,12 +1024,16 @@ export class DungeonRenderer {
         flipX,
         telegraph: e.state === 'windup',
         impactIn: e.timer,
+        windupDuration: e.windupDuration,
+        wounds: e.hp / e.maxHp < 0.3 ? 2 : e.hp / e.maxHp < 0.65 ? 1 : 0,
+        armorBroken: e.armorBroken,
         eyeRow: e.kind === 'wraith' ? 7 : e.kind === 'archon' ? 10 : undefined,
         telegraphKind: e.telegraphKind,
         stagger: e.state === 'stagger',
         frozen: e.state === 'frozen',
         burning: (e.burnTimer ?? 0) > 0,
         shocked: (e.shockTimer ?? 0) > 0,
+        elite: !!e.eliteLoot,
         hpRatio: e.isBoss ? undefined : e.hp / e.maxHp,
       });
     }
@@ -1066,6 +1098,18 @@ export class DungeonRenderer {
             this.fb[py * this.w + stripe] = item.telegraph ? 23 : 21;
             continue;
           }
+          if (!item.flash && v > 0 && (item.wounds || item.armorBroken)) {
+            const chest = texY / item.sprite.h;
+            const cut = texX + texY - item.sprite.w/2 - item.sprite.h/2;
+            if (item.armorBroken && chest>0.35 && chest<0.66 && Math.abs(cut)<1.5) {
+              this.fb[py*this.w+stripe] = this.candlelit ? 15 : 0;
+              continue;
+            }
+            if (item.wounds && chest>0.36 && chest<0.8 && Math.abs(cut)<=item.wounds && grain(texX,texY)<0.67) {
+              this.fb[py*this.w+stripe] = this.candlelit ? 19 : 1;
+              continue;
+            }
+          }
           const col = item.flash ? 3 : shadeWithDither(v, light, stripe, py);
           this.fb[py * this.w + stripe] =
             !this.candlelit || item.flash || !v
@@ -1102,8 +1146,10 @@ export class DungeonRenderer {
         drawOutlinedText(this.fb, this.w, SCREEN_H, tLabel, cueX, cueY, 3, 0, 1, 'center');
         this.fillRect(cueX - 11, cueY + 6, 22, 4, 0);
         this.fillRect(cueX - 10, cueY + 7, 20, 2, 1);
-        const fill = imminent ? 20 : Math.max(1, Math.round(20 * (1 - remaining / 0.85)));
+        const fill = imminent ? 20 : Math.max(1, Math.round(20 * (1 - remaining / (item.windupDuration ?? 0.85))));
         this.fillRect(cueX - 10, cueY + 7, fill, 2, this.candlelit ? (imminent ? 23 : 21) : imminent ? 3 : 2);
+      } else if (item.elite && transformY < 6 && !item.frozen && !item.stagger) {
+        drawOutlinedText(this.fb, this.w, SCREEN_H, 'ELITE', spriteScreenX, statusY, 3, 0, 1, 'center');
       } else if (item.frozen && y0 > 12 && transformY < 6) {
         drawOutlinedText(this.fb, this.w, SCREEN_H, 'ICE', spriteScreenX, statusY, 3, 0, 1, 'center');
       } else if (item.burning && y0 > 12 && transformY < 6) {
@@ -1117,7 +1163,7 @@ export class DungeonRenderer {
       if (hasBar && item.hpRatio !== undefined) {
         const bw = Math.max(10, Math.min(20, Math.floor(drawW * 0.85)));
         const bx = spriteScreenX - Math.floor(bw / 2);
-        const by = Math.max(11, y0 - 4);
+        const by = Math.max(item.elite ? 19 : 11, y0 - 4);
         this.fillRect(bx - 1, by - 1, bw + 2, 4, 0);
         this.fillRect(bx, by, bw, 2, 1);
         this.fillRect(bx, by, Math.max(1, Math.round(bw * item.hpRatio)), 2, 3);
@@ -1127,7 +1173,8 @@ export class DungeonRenderer {
 
   private renderWeaponViewmodel(player: PlayerState, time: number, shakeX: number, shakeY: number): void {
     const ox = Math.floor((this.w - SCREEN_W) / 2);
-    const wingShift = Math.floor(ox * 0.45);
+    const spread = Math.min(82, Math.round(this.w * 0.29));
+    const wingShift = ox + 48 - spread;
     const idleBobX = Math.cos(player.bobPhase * 0.5) * 2.5 + Math.sin(time * 2.2) * 0.7;
     const idleBobY = Math.abs(Math.sin(player.bobPhase * 0.5)) * 2.5 + Math.cos(time * 2.2) * 0.7;
     const recoilY = player.recoil * 12;
@@ -1146,8 +1193,14 @@ export class DungeonRenderer {
               : SPRITES.shield;
 
     const shieldLift = player.blockActive ? -22 : 0;
-    let leftX = 12 + wingShift + idleBobX * 0.5 + (player.blockActive ? 28 + Math.floor(ox * 0.55) : 0) + shakeX;
-    let leftY = VIEW_H - (player.offhand==='buckler' ? 29 : isTome ? 24 + Math.sin(time * 4) * 2 : 22) + idleBobY * 0.5 + shieldLift + recoilY * 0.5 + shakeY;
+    let leftX = 12 + wingShift + idleBobX * 0.5 + (player.blockActive ? spread - 21 : 0) + shakeX;
+    let leftY =
+      VIEW_H -
+      (player.offhand === 'buckler' ? 29 : isTome ? 24 + Math.sin(time * 4) * 2 : 22) +
+      idleBobY * 0.5 +
+      shieldLift +
+      recoilY * 0.5 +
+      shakeY;
     if (isDual && player.attackTimer > 0 && player.attackDur > 0) {
       const p = Math.max(0, 1 - player.attackTimer / player.attackDur);
       leftX += Math.sin(p * Math.PI) * 34;
@@ -1161,7 +1214,7 @@ export class DungeonRenderer {
           ? 3
           : undefined;
     if (this.candlelit && player.offhand === 'buckler') {
-      blitSprite(this.fb, this.w, VIEW_H, buckler(), leftX - 9, leftY - 5, 1);
+      blitSprite(this.fb, this.w, VIEW_H, buckler(player.dents), leftX - 9, leftY - 2, 1);
     } else blitSprite(this.fb, this.w, VIEW_H, offSprite, leftX, leftY, leftScale, false, leftForce);
     if (player.blockActive && player.blockTimer > 0) {
       this.ditherRect(leftX, leftY, offSprite.w * leftScale, 3, 3, 0.85);
@@ -1191,8 +1244,10 @@ export class DungeonRenderer {
       }
     }
 
-    if (player.attackTimer > 0 && player.attackDur > 0) {
-      const p = Math.max(0, 1 - player.attackTimer / player.attackDur);
+    const swinging = player.attackTimer > 0 && player.attackDur > 0;
+    const phase = swinging ? Math.max(0, 1 - player.attackTimer / player.attackDur) : 0;
+    if (swinging && !this.candlelit) {
+      const p = phase;
       const swing = Math.sin(p * Math.PI);
       if (player.attackCombo % 2 === 0) {
         swX = ox + 118 - p * 68 + shakeX;
@@ -1217,9 +1272,30 @@ export class DungeonRenderer {
 
     // Unique weapon sprite per tier!
     if (this.candlelit) {
-      blitSprite(this.fb, this.w, VIEW_H, heldWeapon(player.weapon), swX - 16, swY - 30, 1, flip);
+      const thrust = player.weapon === 'spear' || player.weapon === 'knife';
+      const sweep = Math.sin(Math.PI * Math.pow(phase, 0.72));
+      const handX =
+        this.w / 2 + spread + idleBobX + shakeX + chargeBack * 0.6 - sweep * (spread - (thrust ? 28 : 15));
+      const handY = VIEW_H - 15 + idleBobY + shakeY + recoilY * 0.36 + chargeBack * 0.5 - sweep * (thrust ? 10 : 5);
+      const angle = 0.08 + player.chargeRatio * 0.36 - sweep * (thrust ? 0.05 : 0.78);
+      const scale = Math.min(1.16, this.w / 160);
+      drawWeapon(
+        this.fb,
+        this.w,
+        VIEW_H,
+        player.weapon,
+        handX,
+        handY,
+        angle,
+        scale,
+        player.bloodied === player.weapon,
+      );
+      if (player.chargeReady) {
+        const glint = (time * 14) % 9;
+        this.fillRect(handX - 6 + glint, handY - 5, 3, 2, 23);
+      }
     } else blitSprite(this.fb, this.w, VIEW_H, weaponArt(player.weapon), swX, swY - 10, 2, flip);
-    if (player.chargeReady) {
+    if (!this.candlelit && player.chargeReady) {
       const spark = (Math.floor(time * 13) % 9) + 3;
       this.fillRect(swX + (flip ? 23 - spark : spark) * 2, swY - 10 + spark * 2, 3, 3, 3);
     }
@@ -1582,6 +1658,7 @@ export class DungeonRenderer {
         p.kind === 'relic' ||
         p.kind === 'shrine' ||
         p.kind === 'merchant' ||
+        p.kind === 'npc_keeper' ||
         p.kind === 'npc_smith' ||
         p.kind === 'npc_healer' ||
         p.kind === 'npc_gambler' ||
@@ -1628,13 +1705,15 @@ export class DungeonRenderer {
     const ox = Math.floor((this.w - SCREEN_W) / 2);
     this.ditherRect(0, 0, this.w, VIEW_H, 0, 0.7);
     this.drawBox(ox + 8, 12, SCREEN_W - 16, 88, 0, 3, 2);
-    drawPixelText(this.fb, this.w, SCREEN_H, 'CHOOSE BOON', this.w / 2, 19, 3, 1, undefined, 'center');
+    const source = st.choices.some(c => c.id.startsWith('supply:')) ? 'CHEST' : 'BOSS';
+    drawPixelText(this.fb, this.w, SCREEN_H, source + ' / PICK ONE', this.w / 2, 19, 3, 1, undefined, 'center');
 
     st.choices.forEach((ch, idx) => {
       const active = idx === st.choiceIndex;
       const by = 32 + idx * 29;
       this.drawBox(ox + 14, by, SCREEN_W - 28, 25, active ? 1 : 0, active ? 3 : 2, active ? 2 : 0);
-      drawPixelText(this.fb, this.w, SCREEN_H, (active ? '> ' : '  ') + ch.title, ox + 19, by + 5, active ? 3 : 2, 1);
+      const comparison = isWeapon(ch.id) ? '  ATK ' + power(st.player) + '>' + power(st.player, ch.id) : '';
+      drawPixelText(this.fb, this.w, SCREEN_H, (active ? '> ' : '  ') + ch.title + comparison, ox + 19, by + 5, active ? 3 : 2, 1);
       drawPixelText(this.fb, this.w, SCREEN_H, ch.desc, ox + 27, by + 14, active ? 2 : 1, 1);
     });
     drawPixelText(this.fb, this.w, SCREEN_H, 'Z: PICK  W/S: MOVE', this.w / 2, 91, 2, 1, undefined, 'center');

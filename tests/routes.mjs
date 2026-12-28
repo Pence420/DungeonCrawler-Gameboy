@@ -1,4 +1,4 @@
-import { generateFloor } from '../src/game/dungeon.ts';
+import { generateFloor, meetKeeper } from '../src/game/dungeon.ts';
 import { TileType as T } from '../src/game/types.ts';
 
 // Doors can be opened, urns smashed, enemies fought. Do not assume a spare
@@ -13,6 +13,7 @@ export function routes(f) {
           'lever',
           'shrine',
           'merchant',
+          'npc_keeper',
           'npc_healer',
           'npc_gambler',
           'npc_smith',
@@ -69,8 +70,10 @@ export function routes(f) {
     );
   }
   const problems = [];
+  if (f.props.some(p => p.kind === 'npc_keeper' && !near(p.gx,p.gy))) problems.push('keeper');
   if (!near(f.stairsX, f.stairsY)) problems.push('stairs');
   if (f.enemies.some((e) => e.isBoss && !cells.has(e.gx + ',' + e.gy))) problems.push('boss');
+  if (f.enemies.some((e) => e.eliteLoot && !cells.has(e.gx + ',' + e.gy))) problems.push('elite');
   if (f.seal && !open.has(f.seal.gate)) problems.push('seal');
   const [x, y] = f.veil.wall.split(',').map(Number);
   if (!near(x, y) || cells.has(f.veil.wall) || cells.has(f.veil.cells[0])) problems.push('veil');
@@ -87,6 +90,7 @@ export function checkMaps(n) {
   for (let i = 0; i < n; i++)
     for (let level = 1; level <= 20; level++) {
       const floor = generateFloor(level, 'RUN' + i, level > 10);
+      if (level === 2) meetKeeper(floor);
       for (const issue of routes(floor)) (failed[issue + level] ??= []).push(i);
     }
   return failed;

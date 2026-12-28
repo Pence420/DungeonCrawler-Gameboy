@@ -1,16 +1,18 @@
+import { staminaCost, weapons } from '../src/game/inventory.ts';
 import { arena, tap } from './arena.mjs';
 
 // Adjacent duels, no consumables or movement. Test starter gear and a late
-// build with three weapon upgrades and one heart, without Camp or shop buffs.
-function duel(hero, boss, level, policy, seed) {
+// build with the B8 weapon and a forged edge, without Camp buffs.
+function duel(hero, boss, level, policy, seed, weapon) {
   let state = seed;
   Math.random = () => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2 ** 32);
   const { g, p, e } = arena(hero, boss, level);
+  if (weapon) g.wear(weapon);
   if (policy.startsWith('geared')) {
-    for (const id of ['cleaver', 'sunblade', 'voidblade', 'heart']) {
-      g.applyChoice({id, title:id});
-    }
+    g.wear('voidblade');
+    p.atk += 2;
   }
+  const light = staminaCost(p, p.weapon, 15);
   const timed = ['timed', 'kit', 'geared-kit'].includes(policy);
   let frames = 0;
   let reaction;
@@ -29,14 +31,14 @@ function duel(hero, boss, level, policy, seed) {
         }
         if (policy === 'heavy') {
           if (p.chargeReady) g.handleButtonUp('a');
-          else if (!g.aHeld && !p.attackTimer && p.stamina >= 35) g.handleButtonDown('a');
-        } else if (!p.attackTimer && p.stamina >= (timed ? 36 : 15)) tap(g);
+          else if (!g.aHeld && !p.attackTimer && p.stamina >= staminaCost(p, p.weapon, 35)) g.handleButtonDown('a');
+        } else if (!p.attackTimer && p.stamina >= light + (timed ? 21 : 0)) tap(g);
       }
     }
     g.update(1 / 60);
     frames++;
   }
-  return [Number(e.hp <= 0), frames / 60, p.hp, p.parries];
+  return [Number(e.hp <= 0), frames / 60, p.hp, p.parries, Math.max(0, e.hp)];
 }
 const original = Math.random;
 const rows = [];
@@ -51,5 +53,20 @@ for (const [boss, level] of [['warden', 3], ['king', 5], ['sentinel', 6], ['auto
     }
   }
 }
-Math.random = original;
 console.table(rows);
+// At contact range spear cannot use its reach. Compare rush vs parry + kit
+// within each weapon, not across the different battlefield roles.
+const comparisons = [];
+for (const weapon of Object.keys(weapons)) {
+  const row = { weapon };
+  for (const policy of ['rush', 'kit']) {
+    const duels = ['knight', 'pyro', 'rogue'].flatMap(hero =>
+      Array.from({ length: 50 }, (_, i) => duel(hero, 'archon', 10, policy, i + 1, weapon))
+    );
+    row[policy + ' wins %'] = Math.round(100 * duels.filter(result => result[0]).length / duels.length);
+    row[policy + ' boss HP left'] = Math.round(duels.reduce((sum, r) => sum + r[4], 0) / duels.length);
+  }
+  comparisons.push(row);
+}
+Math.random = original;
+console.table(comparisons);

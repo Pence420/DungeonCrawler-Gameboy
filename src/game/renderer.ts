@@ -1,3 +1,4 @@
+import { playerPortrait, PORTRAIT_SIZE } from './portraits';
 import { itemArt } from './itemArt';
 import { buckler, candlelight, grain, drawWeapon, surface } from './candlelight';
 import { icon, weaponArt } from './gearArt';
@@ -1354,15 +1355,6 @@ export class DungeonRenderer {
     this.fillRect(bx, by + 7, fill, 3, 3);
   }
 
-  private getPortraitForPlayer(player: PlayerState): Sprite {
-    if (player.mood === 'hit' || player.hurtFlash > 0) return SPRITES.face_hit;
-    if (player.mood === 'guard' || player.blockActive) return SPRITES.face_guard;
-    if (player.mood === 'grin') return SPRITES.face_grin;
-    if (player.heroClass === 'pyro') return SPRITES.face_pyro;
-    if (player.heroClass === 'rogue') return SPRITES.face_rogue;
-    return player.hp <= 2 ? SPRITES.face_hit : SPRITES.face_calm;
-  }
-
   private renderHUD(st: RenderState): void {
     const { player, floor } = st;
     const ox = Math.floor((this.w - SCREEN_W) / 2);
@@ -1389,10 +1381,12 @@ export class DungeonRenderer {
     }
 
     const psnBlink = player.poisonTimer > 0 && Math.floor(st.time * 8) % 2 === 0;
-    this.drawBox(ox + 3, HUD_Y + 4, 24, 24, 1, psnBlink ? 3 : 2, 0);
-    blitSprite(this.fb, this.w, SCREEN_H, this.getPortraitForPlayer(player), ox + 7, HUD_Y + 8, 1);
+    const face = playerPortrait(player, this.candlelit, st.time);
+    const frame = psnBlink ? 3 : this.candlelit ? 14 : 1;
+    this.drawBox(ox + 1, HUD_Y + 3, PORTRAIT_SIZE + 2, PORTRAIT_SIZE + 2, 0, frame, 0);
+    blitSprite(this.fb, this.w, SCREEN_H, face, ox + 2, HUD_Y + 4);
     if (player.poisonTimer > 0) {
-      drawPixelText(this.fb, this.w, SCREEN_H, 'PSN', ox + 15, HUD_Y + 22, psnBlink ? 3 : 0, 1, undefined, 'center');
+      drawOutlinedText(this.fb, this.w, SCREEN_H, 'PSN', ox + 15, HUD_Y + 24, psnBlink ? 3 : 2, 0, 1, 'center');
     }
 
     if (player.maxHp <= 6) {

@@ -25,6 +25,8 @@ import {
   Pause,
   Play,
 } from 'lucide-react';
+import { portrait, PORTRAIT_SIZE } from './game/portraits';
+import { candlelight } from './game/candlelight';
 import { audio } from './game/audio';
 import { GameEngine } from './game/engine';
 import {
@@ -105,6 +107,28 @@ function formatTime(sec: number): string {
   const m = Math.floor(s / 60);
   const r = s % 60;
   return `${m}:${r.toString().padStart(2, '0')}`;
+}
+
+function ClassPortrait({ hero, palette }: { hero: HudSnapshot['heroClass']; palette: PaletteId }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const ctx = ref.current?.getContext('2d');
+    if (!ctx) return;
+    const lit = palette === 'crypt';
+    const colors = lit ? candlelight : PALETTES[palette].colors;
+    const { w, h, data } = portrait(hero, 'calm', lit);
+    const image = ctx.createImageData(w, h);
+    data.forEach((index, i) => {
+      if (index < 0) return;
+      image.data.set(colors[index], i * 4);
+      image.data[i * 4 + 3] = 255;
+    });
+    ctx.putImageData(image, 0, 0);
+  }, [hero, palette]);
+  return (
+    <canvas className="class-portrait pixelated" ref={ref} width={PORTRAIT_SIZE} height={PORTRAIT_SIZE}
+      aria-label={HERO_CLASSES[hero].name + ' portrait'} />
+  );
 }
 
 export default function App() {
@@ -444,19 +468,21 @@ export default function App() {
       {(title || choosing) && (
         <main className="gate">
           <div className="ritual">
-            <svg className="crest" viewBox="0 0 260 68" aria-hidden="true">
-              <path
-                d="M0 38H105L111 41M260 38H155L149 41M49 38l5-2 5 2-5 2zM211 38l-5-2-5 2 5 2z"
-                stroke="currentColor"
-                fill="none"
-              />
-              <circle cx="130" cy="33" r="18" fill="none" stroke="currentColor" />
-              <path
-                fill="currentColor"
-                d="M130 0l4 6-3 5 1 10 12 3 7-4-6 9-12-3v19l-3 19-3-19V26l-12 3-6-9 7 4 12-3 1-10-3-5z"
-              />
-              <path fill="#bc4328" d="M130 20l3 5-3 6-3-6z" />
-            </svg>
+            {choosing ? <ClassPortrait hero={hud.heroClass} palette={paletteId} /> : (
+              <svg className="crest" viewBox="0 0 260 68" aria-hidden="true">
+                <path
+                  d="M0 38H105L111 41M260 38H155L149 41M49 38l5-2 5 2-5 2zM211 38l-5-2-5 2 5 2z"
+                  stroke="currentColor"
+                  fill="none"
+                />
+                <circle cx="130" cy="33" r="18" fill="none" stroke="currentColor" />
+                <path
+                  fill="currentColor"
+                  d="M130 0l4 6-3 5 1 10 12 3 7-4-6 9-12-3v19l-3 19-3-19V26l-12 3-6-9 7 4 12-3 1-10-3-5z"
+                />
+                <path fill="#bc4328" d="M130 20l3 5-3 6-3-6z" />
+              </svg>
+            )}
             {title ? (
               <>
                 <h1>Mosscrypt</h1>

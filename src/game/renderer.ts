@@ -1,7 +1,9 @@
+import { itemArt } from './itemArt';
 import { buckler, candlelight, grain, drawWeapon, surface } from './candlelight';
 import { icon, weaponArt } from './gearArt';
 import {
   idGrade,
+  packLayout,
   actions,
   selected,
   describe,
@@ -15,6 +17,8 @@ import {
   slotFor,
   weapons,
   type PackMenu,
+  type LootPreview,
+  LOOT_PREVIEW_SECONDS,
 } from './inventory';
 import { COMBAT, parryWindow } from './combat';
 import { isTileBlockingRay } from './dungeon';
@@ -98,6 +102,7 @@ export interface RenderState {
   encounter: EncounterState | null;
   encounterIndex: number;
   victoryChoice: number;
+  lootPreview?: LootPreview;
   toastText: string | null;
   toastTimer: number;
   lightningFlash: number;
@@ -387,8 +392,23 @@ export class DungeonRenderer {
     else if (st.mode === 'VICTORY') this.renderVictoryOverlay(st);
     else if (st.mode === 'GAME_OVER') this.renderGameOverOverlay(st);
 
-    // 14. Achievement unlock toast
-    if (st.mode !== 'PACK' && st.toastText && st.toastTimer > 0) {
+    // Keep the centre clear for attack cues and interaction prompts.
+    if (st.mode === 'PLAYING' && st.lootPreview) {
+      const { item, stored, remaining } = st.lootPreview;
+      const name = describe(item)[0];
+      const hint = stored ? 'ELITE / I PACK' : 'FULL / ON FLOOR';
+      const width = 26 + Math.max(hint.length, name.length) * 4;
+      const accent = this.candlelit ? (stored ? 25 : 22) : 3;
+      const slide = Math.max(0, 1 - Math.min(remaining, LOOT_PREVIEW_SECONDS - remaining) / 0.16);
+      const x = 3 - Math.round(width * slide * slide);
+      const y = VIEW_H - (st.prompt ? 35 : 23);
+      this.drawBox(x, y, width, 20, 0, 1, 0);
+      this.fillRect(x, y, 1, 20, accent);
+      blitSprite(this.fb, this.w, SCREEN_H, itemArt(item, true, this.candlelit), x + 3, y + 2);
+      drawPixelText(this.fb, this.w, SCREEN_H, name, x + 21, y + 4, 3, 1);
+      drawPixelText(this.fb, this.w, SCREEN_H, hint, x + 21, y + 11, 2, 1);
+      this.fillRect(x, y + 19, Math.ceil(width * remaining / LOOT_PREVIEW_SECONDS), 1, accent);
+    } else if (st.mode !== 'PACK' && st.toastText && st.toastTimer > 0) {
       const tw = Math.min(this.w - 12, st.toastText.length * 4 + 14);
       const tx = Math.floor((this.w - tw) / 2);
       const topY = st.mode === 'PLAYING' ? 12 : 3;
@@ -1525,82 +1545,139 @@ export class DungeonRenderer {
   }
 
   private renderPack({ player: p, menu: m }: RenderState) {
-    const ox = Math.floor((this.w - 160) / 2);
-    const label = (value: string, x: number, y: number, c: 0 | 1 | 2 | 3 = 3) =>
-      drawPixelText(this.fb, this.w, SCREEN_H, value.toUpperCase(), ox + x, y, c, 1);
+    const { w, ox, pitch, panel, right, slot } = packLayout(this.w);
+    const mid = Math.floor((panel + right) / 2);
+    const ink = this.candlelit ? 4 : 0;
+    const edge = this.candlelit ? 6 : 1;
+    const gold = this.candlelit ? 16 : 3;
+    const label = (
+      value: string,
+      x: number,
+      y: number,
+      c: 0 | 1 | 2 | 3 = 3,
+      align: 'left' | 'center' | 'right' = 'left',
+    ) => drawPixelText(this.fb, this.w, SCREEN_H, value, x, y, c, 1, undefined, align);
+    const center = (value: string, y: number, c: 0 | 1 | 2 | 3 = 3) => label(value, mid, y, c, 'center');
+    const corners = (x: number, y: number, width: number, h: number, c: number) => {
+      for (const dx of [0, width - 1])
+        for (const dy of [0, h - 1]) {
+          this.fillRect(x + dx - (dx ? 3 : 0), y + dy, 4, 1, c);
+          this.fillRect(x + dx, y + dy - (dy ? 3 : 0), 1, 4, c);
+        }
+    };
     this.fillRect(0, 0, this.w, SCREEN_H, 0);
-    this.fillRect(ox + 3, 3, 154, 11, 2);
-    label('PACK ' + p.pack.slots.length + '/12', 7, 6, 0);
-    label('ATK ' + power(p) + '  KEY ' + p.keys, 92, 6, 0);
+    this.fillRect(ox + 4, 12, w - 8, 1, edge);
+    this.fillRect(ox + 4, 12, 18, 1, gold);
+    label('PACK ' + p.pack.slots.length + '/12', ox + 5, 4);
+    label('ATK ' + power(p) + '   ' + p.gold + 'G   KEY ' + p.keys, right - 1, 4, 3, 'right');
     const gear = worn(p);
     const tags = ['RH', 'LH', 'AR', 'RG', 'AM', 'R1', 'R2', 'R3'];
     for (let i = 0; i < 20; i++) {
-      const x = 5 + (i % 4) * 18;
-      const y = 17 + Math.floor(i / 4) * 18 + (i >= 12 ? 11 : 0);
-      const item = i < 12 ? p.pack.slots[i]?.id : gear[i - 12];
+      const { x, y } = slot(i);
+      const id = i < 12 ? p.pack.slots[i]?.id : gear[i - 12];
       const active = i === m.cursor;
-      this.fillRect(ox + x, y, 17, 17, active ? 3 : 1);
-      this.fillRect(ox + x + 1, y + 1, 15, 15, active ? 2 : 0);
-      if (item) {
-        blitSprite(this.fb, this.w, SCREEN_H, icon(item), ox + x + 2, y + 2);
+      const grade = id && idGrade(id);
+      const accent = grade === 'BOSS' ? gold : grade === 'ELITE' ? 25 : grade === 'CURSED' ? 20 : edge;
+      this.fillRect(x, y, pitch - 1, 17, active ? gold : edge);
+      this.fillRect(x + 1, y + 1, pitch - 3, 15, active ? (this.candlelit ? 13 : 1) : ink);
+      if (id) {
+        blitSprite(
+          this.fb,
+          this.w,
+          SCREEN_H,
+          itemArt(id, true, this.candlelit),
+          x + Math.floor((pitch - 17) / 2),
+          y,
+        );
+        if (grade) this.fillRect(x + 1, y + 1, 3, 1, this.candlelit ? accent : 2);
         const count = i < 12 ? p.pack.slots[i].count : 1;
-        if (count > 1) drawOutlinedText(this.fb, this.w, SCREEN_H, String(count), ox + x + 12, y + 10, 3, 0);
-      } else label(i >= 12 ? tags[i - 12] : '.', x + 5, y + 6, active ? 0 : 1);
+        if (count > 1) drawOutlinedText(this.fb, this.w, SCREEN_H, String(count), x + pitch - 6, y + 10, 3, 0);
+      } else label(i >= 12 ? tags[i - 12] : '.', x + Math.floor(pitch / 2) - 1, y + 6, active ? 3 : 1, 'center');
+      if (active) corners(x, y, pitch - 1, 17, 3);
     }
-    label('EQUIPMENT', 5, 74, 2);
-    this.fillRect(ox + 44, 76, 31, 1, 1);
+    label('EQUIPMENT', ox + 4, 72, 2);
+    this.fillRect(ox + 44, 74, panel - ox - 49, 1, edge);
     const item = selected(p, m);
-    this.drawBox(ox + 79, 17, 77, 100, 0, 1, 0);
+    this.drawBox(panel, 16, right - panel, 100, ink, edge, 0);
+    corners(panel, 16, right - panel, 100, gold);
     if (item) {
       const [name, desc] = describe(item);
-      const sprite = isWeapon(item) ? weaponArt(item) : icon(item);
-      const scale = isWeapon(item) ? 1 : 2;
-      blitSprite(this.fb, this.w, SCREEN_H, sprite, ox + 105, 22, scale);
-      label(name, 117 - Math.floor(name.length * 2), 51);
-      const words = desc.split(' ');
+      const grade = idGrade(item);
+      const accent = this.candlelit ? (grade === 'ELITE' ? 25 : grade === 'CURSED' ? 20 : gold) : 2;
+      // Engraved halo behind the large specimen.
+      for (let y = -16; y <= 16; y++)
+        for (let x = -16; x <= 16; x++) {
+          const d = x * x + y * y;
+          if (d >= 229 && d <= 252) this.fillRect(mid + x, 35 + y, 1, 1, edge);
+          else if (this.candlelit && d < 220) this.fillRect(mid + x, 35 + y, 1, 1, 5);
+        }
+      for (const side of [-1, 1]) {
+        this.fillRect(mid + side * 23 - 3, 35, 7, 1, edge);
+        this.fillRect(mid + side * 23 - 1, 35, 3, 1, accent);
+        this.fillRect(mid + side * 23, 34, 1, 3, accent);
+      }
+      blitSprite(this.fb, this.w, SCREEN_H, itemArt(item, false, this.candlelit), mid - 16, 19);
+      center(name, 54);
+      const kind = isSupply(item)
+        ? 'SUPPLY'
+        : isRelic(item)
+          ? 'RELIC'
+          : ['WEAPON', 'OFFHAND', 'ARMOR', 'RING', 'AMULET'][slotFor(item)];
+      center([grade, kind, m.cursor >= 12 ? 'WORN' : ''].filter(Boolean).join(' '), 62, 2);
+      const chars = Math.floor((right - panel - 8) / 4);
       let line = '',
-        y = 61;
-      for (const word of words) {
-        if (line.length + word.length > 17) {
-          label(line, 83, y, 2);
+        y = 71;
+      for (const word of desc.split(' ')) {
+        if (line.length + word.length > chars) {
+          center(line.trim(), y);
           y += 7;
           line = '';
         }
         line += word + ' ';
       }
-      label(line, 83, y, 2);
+      center(line.trim(), y);
       if (isWeapon(item)) {
-        const atk = power(p,item);
-        label('ATK ' + power(p) + ' > ' + atk, 83, 84);
-        label('STA ' + staminaCost(p, item, 15) + ' / ' + staminaCost(p, item, 35), 83, 92, 2);
+        center('ATK ' + power(p) + ' > ' + power(p, item), 87);
+        center('STA ' + staminaCost(p, item, 15) + ' / ' + staminaCost(p, item, 35), 94, 2);
       } else if (!isSupply(item) && m.cursor < 12 && !isRelic(item)) {
         const old = gear[slotFor(item)];
-        label('REPLACES', 83, 84, 2);
-        label(old ? describe(old)[0] : 'EMPTY', 83, 92);
+        center('REPLACES', 87, 2);
+        center(old ? describe(old)[0] : 'EMPTY', 94);
+      } else if (isSupply(item)) {
+        center('OWNED ' + countItem(p.pack, item), 94, 2);
       }
       const opts = actions(p, m);
-      if (m.action >= 0) {
-        this.fillRect(ox + 82, 103, 71, 10, 3);
-        label('< ' + opts[m.action] + ' >', 86, 106, 0);
-      } else {
-        const grade = idGrade(item);
-        label((m.cursor >= 12 ? 'WORN' : 'BAG') + (grade ? ' / ' + grade : ''), 84, 106, grade ? 3 : 2);
-      }
+      if (opts.length) {
+        this.fillRect(panel + 4, 102, right - panel - 8, 10, m.action >= 0 ? gold : edge);
+        if (m.action >= 0) {
+          label('<', panel + 8, 105, 0);
+          label('>', right - 11, 105, 0);
+          center(opts[m.action], 105, 0);
+        } else center('Z  ACTIONS', 105);
+      } else center('BASE GEAR', 105, 2);
     } else {
-      label('EMPTY SLOT', 98, 44);
+      center('EMPTY SLOT', 56);
       if (m.cursor >= 12)
-        label(
+        center(
           ['MAIN HAND', 'OFF HAND', 'ARMOR', 'RING', 'AMULET', 'RELIC', 'RELIC', 'RELIC'][m.cursor - 12],
-          101,
-          54,
+          65,
           2,
         );
     }
-    p.pack.quick.forEach((id, i) =>
-      label(i + 1 + ' ' + describe(id)[0] + ' ' + countItem(p.pack, id), 6 + 78 * i, 121, 2),
+    p.pack.quick.forEach((id, i) => {
+      const x = ox + 4 + Math.floor((i * w) / 2);
+      this.fillRect(x, 119, 8, 9, edge);
+      label(String(i + 1), x + 2, 121);
+      label(describe(id)[0] + '  X' + countItem(p.pack, id), x + 11, 121, countItem(p.pack, id) ? 3 : 2);
+    });
+    this.fillRect(ox + 4, 130, w - 8, 1, edge);
+    label(
+      m.message || (m.action < 0 ? 'Z ACTIONS    X CLOSE' : 'L/R CHOOSE    Z OK    X BACK'),
+      ox + Math.floor(w / 2),
+      134,
+      3,
+      'center',
     );
-    this.fillRect(ox + 4, 130, 152, 1, 1);
-    label(m.message || (m.action < 0 ? 'Z: ACTIONS     X: CLOSE' : 'L/R: CHOOSE   Z: OK   X: BACK'), 6, 134);
   }
 
   private renderFullMapOverlay(st: RenderState): void {

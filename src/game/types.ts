@@ -299,6 +299,7 @@ export interface Enemy {
   shockTimer?: number;
   resolute?: boolean;
   armorBroken?: boolean;
+  parried?: boolean;
   windupDuration?: number;
   strikeTime?: number;
   investigating?: number;
@@ -536,7 +537,7 @@ export const ARMOR_META: Record<ArmorKind, GearMeta> = {
   leather: { name: 'Leather Mail', short: 'LTHR', descEn: '+2 Max HP, +stamina', descId: '+2 Max HP, +stamina' },
   ironplate: { name: 'Iron Plate', short: 'IRON', descEn: '-1 DMG / slower STA', descId: '-1 DMG / STA lambat' },
   shadowcloak: { name: 'Shadow Cloak', short: 'SHDW', descEn: '+12% crit, no poison', descId: '+12% crit, kebal racun' },
-  dragonscale: { name: 'Dragonscale', short: 'DRGN', descEn: '-1 DMG +2 HP / poison ward / slower STA', descId: '-1 DMG +2 HP / kebal racun / STA lambat' },
+  dragonscale: { name: 'Dragonscale', short: 'DRGN', descEn: '-1 DMG +2 HP / NO PSN SLOW STA', descId: '-1 DMG +2 HP / kebal racun / STA lambat' },
 };
 
 export interface PlayerState {

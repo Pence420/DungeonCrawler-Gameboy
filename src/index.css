@@ -459,3 +459,45 @@
     height: 12vh;
   }
 }
+
+/* Keep all twenty slots tappable, including the two equipment rows. */
+.pack-controls {
+  position: absolute;
+  inset: auto 0 max(6px, env(safe-area-inset-bottom));
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+}
+.pack-controls button {
+  min-width: 42px;
+  min-height: 42px;
+  padding: 0 10px;
+  font-size: 13px;
+  color: #efe1bf;
+  border: 1px solid #82683c;
+  background: #191712;
+  touch-action: manipulation;
+}
+.pack-controls svg {
+  width: 16px;
+  vertical-align: middle;
+}
+@media (orientation: landscape) {
+  .stage.touch.packing {
+    bottom: calc(50px + max(6px, env(safe-area-inset-bottom)));
+  }
+}
+@media (orientation: portrait) {
+  .game {
+    --pack-height: min(78dvh, 94vw);
+  }
+  .stage.touch.packing {
+    top: calc((100dvh - var(--pack-height)) / 2 - 32px);
+    bottom: auto;
+    height: var(--pack-height);
+  }
+  .pack-controls {
+    top: calc((100dvh + var(--pack-height)) / 2 - 16px);
+    bottom: auto;
+  }
+}

@@ -417,7 +417,7 @@ export default function App() {
         if (e.target instanceof Element && e.target.closest('button')) e.preventDefault();
       }}
     >
-      <div className={'stage ' + (showTouchPad ? 'touch' : '')} ref={stage}>
+      <div className={'stage ' + (showTouchPad ? 'touch' : '') + (hud.mode === 'PACK' ? ' packing' : '')} ref={stage}>
         <canvas
           ref={canvasRef}
           width={SCREEN_W}
@@ -425,6 +425,13 @@ export default function App() {
           className="pixelated"
           aria-label="Mosscrypt dungeon"
           onPointerDown={(e) => {
+            const canvas = e.currentTarget;
+            const rect = canvas.getBoundingClientRect();
+            if (engineRef.current?.clickPack(
+              (e.clientX - rect.left) * canvas.width / rect.width,
+              (e.clientY - rect.top) * canvas.height / rect.height,
+              e.button === 2
+            )) return;
             if (!showTouchPad) {
               e.currentTarget.setPointerCapture(e.pointerId);
               handleBtnDown(e.button === 2 ? 'b' : 'a');
@@ -516,13 +523,22 @@ export default function App() {
             {isBrowserFs ? <Minimize /> : <Maximize />}
           </button>
         )}
-        {!title && (
+        {!title && hud.mode !== 'PACK' && (
           <button onClick={() => setSettings(true)} aria-label="Menu" title="Settings and controls">
             {choosing ? <Settings /> : <Menu />}
           </button>
         )}
       </div>
-      {!title && !choosing && showTouchPad && (
+      {showTouchPad && hud.mode === 'PACK' && (
+        <div className="pack-controls">
+          <button aria-label="Previous action" onClick={() => tap('left')}><ArrowLeft /></button>
+          <button aria-label="Next action" onClick={() => tap('right')}><ArrowRight /></button>
+          <button onClick={() => tap('a')}>Confirm</button>
+          <button onClick={() => tap('b')}>Back</button>
+          <button aria-label="Close pack" onClick={() => engineRef.current?.togglePack()}><X /></button>
+        </div>
+      )}
+      {!title && !choosing && hud.mode !== 'PACK' && showTouchPad && (
         <div className="pad">
           <aside className="touch-info">
             <span>{hud.floorName}</span>
@@ -672,6 +688,7 @@ export default function App() {
             <p>
               W S move · A D turn · Q E strafe
               <br />Z / Space / click attack · Hold to charge · X / Shift / right click guard
+              <br />Parry, then tap attack to shove a non-boss into walls or raised spikes
               <br />F potion · V cycle · C cast · I pack · 1 / 2 quick use
               <br />M map · N minimap · Esc pause · G fullscreen
             </p>

@@ -14,6 +14,7 @@ import {
   isSupply,
   isWeapon,
   newPack,
+  packLayout,
   owns,
   power,
   selected,
@@ -25,6 +26,8 @@ import {
   worn,
   type Item,
   type PackMenu,
+  type LootPreview,
+  LOOT_PREVIEW_SECONDS,
   type Supply,
 } from './inventory';
 import { COMBAT, interrupt, parryWindow, recover, spendStamina } from './combat';
@@ -229,6 +232,7 @@ export class GameEngine {
   private screenFlashShade: 0 | 3 = 3;
   private lightningFlash = 0;
 
+  private lootPreview?: LootPreview;
   private toastQueue: string[] = [];
   private toastText: string | null = null;
   private toastTimer = 0;
@@ -634,6 +638,7 @@ export class GameEngine {
     const snap = this.runSlots.find((s) => s.meta.id === slotId);
     if (!snap) return false;
     audio.unlock();
+    this.lootPreview = undefined;
     this.floor = JSON.parse(JSON.stringify(snap.floor)) as FloorData;
     this.otherFloor = structuredClone(snap.otherFloor);
     if (this.otherFloor) syncEntityIdCounter(this.otherFloor.floor);
@@ -814,6 +819,7 @@ export class GameEngine {
     this.classCursor = heroClass;
     this.selectEndless = endless;
     this.runEndless = endless;
+    this.lootPreview = undefined;
     this.activeSeed = this.customSeed.length >= 2 ? this.customSeed : randomSeedCode();
     this.floor = generateFloor(1, this.activeSeed, endless, this.selectDifficulty, this.selectMutator);
     this.player = this.createInitialPlayer(this.floor, heroClass, this.selectDifficulty, this.selectMutator);
@@ -847,6 +853,7 @@ export class GameEngine {
     this.otherFloor = undefined;
     this.selectEndless = true;
     this.runEndless = true;
+    this.lootPreview = undefined;
     this.activeSeed = this.customSeed.length >= 2 ? this.customSeed : randomSeedCode();
     const startEndlessFloor = STORY_FLOORS + 1;
     const nextFloor = generateFloor(startEndlessFloor, this.activeSeed, true, this.player.difficulty, this.player.mutator);
@@ -912,7 +919,14 @@ export class GameEngine {
     if (this.transitionDir || (this.mode !== 'PLAYING' && this.mode !== 'PACK')) return;
     this.resetCharge();
     this.handleButtonUp('b');
-    this.menu = { cursor: 0, action: -1, message: '' };
+    const drop = this.lootPreview;
+    const index = drop?.stored ? this.player.pack.slots.findIndex(s => s.id === drop.item) : -1;
+    this.menu = {
+      cursor: Math.max(0, index),
+      action: -1,
+      message: drop && !drop.stored ? 'FULL / LOOT ON GROUND' : '',
+    };
+    this.lootPreview = undefined;
     this.mode = this.mode === 'PACK' ? 'PLAYING' : 'PACK';
     this.emitHud();
   }
@@ -1020,6 +1034,32 @@ export class GameEngine {
     this.addFloat(describe(id)[0].toUpperCase(), SCREEN_W / 2, 44, 3);
     audio.sfxHeal();
     this.emitHud();
+    return true;
+  }
+
+  public clickPack(x: number, y: number, back = false): boolean {
+    if (this.mode !== 'PACK') return false;
+    if (back) {
+      this.packInput('b');
+      return true;
+    }
+    const { slot, pitch, panel, right } = packLayout(this.canvas.width);
+    for (let i = 0; i < 20; i++) {
+      const pos = slot(i);
+      if (x < pos.x || x >= pos.x + pitch || y < pos.y || y >= pos.y + 18) continue;
+      this.menu = {cursor: i, action: -1, message: ''};
+      this.packInput('a');
+      return true;
+    }
+    if (x >= panel && x < right && y >= 101 && y < 114) {
+      const arrow = this.menu.action >= 0;
+      this.packInput(arrow && x < panel + 19 ? 'left' : arrow && x >= right - 19 ? 'right' : 'a');
+    } else if (y >= 131) {
+      const dx = x - this.canvas.width / 2;
+      if (!this.menu.message && this.menu.action < 0 && dx >= -38 && dx < 0) this.packInput('a');
+      else if (!this.menu.message && this.menu.action >= 0 && dx >= -5 && dx < 16) this.packInput('a');
+      else this.packInput('b');
+    } else this.menu.action = -1;
     return true;
   }
 
@@ -1713,14 +1753,10 @@ export class GameEngine {
     revealAround(this.floor, nx, ny, rad);
     this.collectPickupAt(nx, ny);
 
-    if (this.floor.tiles[ny][nx] === TileType.Trap) {
-      const key = `${nx},${ny}`;
-      const cycle = ((this.floor.trapTimers[key] ?? 0) + this.time) % 2.4;
-      if (cycle > 1.45) {
-        this.damagePlayer(1, 'SPIKE!');
-        p.invulnTimer = 0.95;
-        if (this.mode !== 'PLAYING') return;
-      }
+    if (this.spikesRaised(nx, ny)) {
+      this.damagePlayer(1, 'SPIKE!');
+      p.invulnTimer = 0.95;
+      if (this.mode !== 'PLAYING') return;
     }
 
     // Check pressure plate step trigger!
@@ -1786,6 +1822,7 @@ export class GameEngine {
         this.addFloat('PACK FULL',SCREEN_W/2,36,3);
         break;
       }
+      if (this.lootPreview?.item === pr.item) this.lootPreview.stored = true;
       this.floor.props.splice(this.floor.props.indexOf(pr),1);
       this.player.potions = countItem(this.player.pack,'potion');
       this.addFloat(describe(pr.item)[0].toUpperCase(),SCREEN_W/2,40,3);
@@ -1979,6 +2016,11 @@ export class GameEngine {
     const fy = p.gy + DIR_DY[p.dir];
     if (fx < 0 || fy < 0 || fx >= this.floor.width || fy >= this.floor.height) return null;
 
+    const foe = this.findEnemyAt(fx, fy);
+    if (foe?.parried && foe.state === 'stagger' && !p.attackTimer && !p.exhausted && !this.aHeld) {
+      const result = this.shoveTarget(foe);
+      if (result) return 'TAP Z: ' + result.label;
+    }
     const tile = this.floor.tiles[fy][fx];
     if (tile === TileType.Door) return 'A: OPEN DOOR';
     if (tile === TileType.Gate && this.floor.seal?.gate === fx+','+fy) return 'LEVER + PLATE '+this.litSwitches()+'/2';
@@ -2410,6 +2452,23 @@ export class GameEngine {
     return false;
   }
 
+  private spikesRaised(x: number, y: number) {
+    return this.floor.tiles[y]?.[x] === TileType.Trap &&
+      ((this.floor.trapTimers[x + ',' + y] ?? 0) + this.time) % 2.4 > 1.45;
+  }
+
+  // Only the first light counter against a parried, adjacent foe can push.
+  // Evaluate on release so a lowered spike never inflicts damage.
+  private shoveTarget(e: Enemy) {
+    const x = e.gx + DIR_DX[this.player.dir], y = e.gy + DIR_DY[this.player.dir];
+    if (this.findEnemyAt(x, y) || this.hasSolidPropAt(x, y)) return;
+    const t = this.floor.tiles[y]?.[x];
+    if (t === TileType.Stairs || t === TileType.Ascent) return;
+    if (isTileBlockingMove(this.floor, x, y)) return { label: 'SLAM', bonus: 3, x: e.gx, y: e.gy };
+    if (this.spikesRaised(x, y)) return { label: 'SPIKE', bonus: 6, x, y };
+    return { label: 'SHOVE', bonus: 0, x, y };
+  }
+
   /** chargeTier: 0 = normal tap slash, 1 = partial charge cleave, 2 = full charge heavy special! */
   private performPrimaryAction(chargeTier: 0 | 1 | 2 = 0): void {
     const p = this.player;
@@ -2498,6 +2557,9 @@ export class GameEngine {
         this.triggerElementalCombo(target, 'shatter');
         return;
       }
+      const shove = target.parried && target.state === 'stagger' && target === enemyInFront &&
+        !target.isBoss && chargeTier === 0 ? this.shoveTarget(target) : undefined;
+      target.parried = false;
       if (p.weapon === 'shortsword' && target.state === 'stagger') {
         p.attackTimer = p.attackDur = Math.min(p.attackDur, 0.22);
       }
@@ -2530,7 +2592,7 @@ export class GameEngine {
       const baseDamage = Math.round(power(p) * mult * reachMult * (close ? 0.65 : 1));
       const reduction = armored && target.kind !== 'warden' && !exposed && !pierce ? 1 : 0;
       const bell = p.pack.amulet === 'bell' && target.state === 'stagger' ? 2 : 0;
-      const dmg = Math.max(1, baseDamage - reduction + (pierce ? 3 : 0) + (exposed ? 1 : 0) + bell);
+      const dmg = Math.max(1, baseDamage - reduction + (pierce ? 3 : 0) + (exposed ? 1 : 0) + bell) + (shove?.bonus ?? 0);
       if (p.passiveRelics.includes('ember_ring') && (chargeTier === 2 || Math.random() < 0.35)) {
         target.burnTimer = 3.5;
         target.burnTick = 0.9;
@@ -2547,8 +2609,18 @@ export class GameEngine {
         dmg,
         isCrit,
         false,
-        chargeTier === 2 ? `HEAVY ${dmg}!` : undefined
+        shove ? shove.label + ' -' + dmg : chargeTier === 2 ? `HEAVY ${dmg}!` : undefined
       );
+      if (shove) {
+        target.gx = shove.x;
+        target.gy = shove.y;
+        if (shove.bonus) {
+          this.shake(3, 0.2);
+          this.hitStop = 0.09;
+          this.spawnParticles(SCREEN_W / 2, 52, 12, 3);
+          audio.sfxBlock();
+        }
+      }
       if (p.weapon === 'greatsword' && !target.isBoss) interrupt(target,'stagger');
       if (chargeTier === 2 && target.state !== 'dead') {
         this.hitStop = 0.085;
@@ -2707,8 +2779,10 @@ export class GameEngine {
         if (e.eliteLoot) {
           const drop = e.eliteLoot.find(id => !owns(this.player, id));
           if (drop) {
-            this.toastQueue.push('ELITE / ' + describe(drop)[0].toUpperCase());
-            this.receive(drop);
+            const stored = storeItem(this.player.pack, drop);
+            if (!stored) this.dropItem(drop);
+            this.lootPreview = { item: drop, stored, remaining: LOOT_PREVIEW_SECONDS };
+            audio.sfxPickup();
           } else {
             this.player.gold += 35;
             this.toastQueue.push('ELITE / +35G');
@@ -2755,7 +2829,7 @@ export class GameEngine {
       this.addFloat('PARRY!', SCREEN_W / 2, 34, 3);
       this.spawnParticles(SCREEN_W / 2, 48, 12, 3);
       if (attacker) {
-        interrupt(attacker, 'stagger');
+        if (interrupt(attacker, 'stagger') && !attacker.isBoss) attacker.parried = true;
         attacker.hitFlash = 0.2;
         if (p.passiveRelics.includes('aegis_rune')) {
           this.damageEnemy(attacker, 5, false, true, 'THRN -5');
@@ -2888,6 +2962,7 @@ export class GameEngine {
     const nextLevel = this.floor.level + (ascending ? -1 : 1);
     const restore = this.otherFloor?.floor.level === nextLevel ? this.otherFloor : undefined;
     if (ascending && !restore) return;
+    this.lootPreview = undefined;
     if (!this.runEndless && nextLevel > STORY_FLOORS) {
       this.finishVictory();
       return;
@@ -3015,8 +3090,11 @@ export class GameEngine {
     if (this.overlayCooldown > 0) this.overlayCooldown = Math.max(0, this.overlayCooldown - dt);
     if (!['PAUSED', 'PACK', 'MAP', 'CHOICE', 'ENCOUNTER', 'SHOP'].includes(this.mode)) this.time += dt;
 
-    // Keep earned loot messages queued while the pack covers combat.
-    if (this.mode !== 'PACK') {
+    // The reward gets its own window. Keep achievements queued behind it.
+    if (this.mode === 'PLAYING' && this.lootPreview) {
+      this.lootPreview.remaining -= dt;
+      if (this.lootPreview.remaining <= 0) this.lootPreview = undefined;
+    } else if (this.mode !== 'PACK') {
       if (this.toastTimer > 0) {
         this.toastTimer -= dt;
         if (this.toastTimer <= 0) this.toastText = null;
@@ -3142,13 +3220,10 @@ export class GameEngine {
     }
 
     // Standing on an armed floor spike trap hurts periodically!
-    if (this.floor.tiles[p.gy]?.[p.gx] === TileType.Trap && p.invulnTimer <= 0) {
-      const trapCycle = ((this.floor.trapTimers[`${p.gx},${p.gy}`] ?? 0) + this.time) % 2.4;
-      if (trapCycle > 1.45) {
-        this.damagePlayer(1, 'SPIKE!');
-        p.invulnTimer = 0.95;
-        if (this.mode !== 'PLAYING') return;
-      }
+    if (p.invulnTimer <= 0 && this.spikesRaised(p.gx, p.gy)) {
+      this.damagePlayer(1, 'SPIKE!');
+      p.invulnTimer = 0.95;
+      if (this.mode !== 'PLAYING') return;
     }
 
     // Subtle ambient lightning flicker on Storm Spire!
@@ -3192,6 +3267,7 @@ export class GameEngine {
       if (e.state === 'stagger' || e.state === 'frozen') {
         e.timer -= dt;
         if (e.timer <= 0) {
+          e.parried = false;
           e.state = 'idle';
           e.telegraphKind = undefined;
           e.actionCooldown = Math.max(0.18, e.speed - (e.isBoss ? 0.6 : 1));
@@ -3489,6 +3565,7 @@ export class GameEngine {
       encounter: this.encounter,
       encounterIndex: this.encounterIndex,
       victoryChoice: this.victoryChoice,
+      lootPreview: this.lootPreview,
       toastText: this.toastText,
       toastTimer: this.toastTimer,
       lightningFlash: this.lightningFlash,

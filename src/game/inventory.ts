@@ -138,6 +138,8 @@ export function power(p: PlayerState, weapon: WeaponKind = p.weapon) {
 export function staminaCost(p: PlayerState, weapon: WeaponKind, base: number) {
   return base + (weapons[weapon].cost ?? 0) + (p.pack.ring === 'thorn' ? 5 : 0);
 }
+export const LOOT_PREVIEW_SECONDS = 3;
+export type LootPreview = { item: Item; remaining: number; stored: boolean };
 export type PackMenu = { cursor: number; action: number; message: string };
 export function selected(p: PlayerState, menu: PackMenu) {
   return menu.cursor < CAPACITY ? p.pack.slots[menu.cursor]?.id : worn(p)[menu.cursor - CAPACITY];
@@ -149,4 +151,18 @@ export function actions(p: PlayerState, menu: PackMenu) {
   if (id === 'mystery') return ['IDENTIFY', 'DROP'];
   if (isSupply(id)) return ['USE', 'QUICK 1', 'QUICK 2', 'DROP'];
   return baseItems.includes(id) ? ['EQUIP'] : ['EQUIP', 'DROP'];
+}
+
+// Shared canvas coordinates keep pointer hit tests aligned with the pixel grid.
+export function packLayout(width: number) {
+  const w = Math.min(208, width);
+  const ox = Math.floor((width - w) / 2);
+  const pitch = Math.min(23, Math.floor((w - 88) / 4));
+  const panel = ox + 7 + pitch * 4;
+  const right = ox + w - 4;
+  const slot = (i: number) => ({
+    x: ox + 4 + (i % 4) * pitch,
+    y: 16 + Math.floor(i / 4) * 18 + (i >= 12 ? 11 : 0),
+  });
+  return { w, ox, pitch, panel, right, slot };
 }

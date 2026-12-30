@@ -1,6 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import { SPRITES, Sprite } from '../game/textures';
+import { monsterSprite } from '../game/monsters';
+import { monsterInk } from '../game/monsterArt';
+import { candlelight } from '../game/candlelight';
+import type { Sprite } from '../game/textures';
 import {
   ACHIEVEMENTS,
   AchievementId,
@@ -21,23 +24,6 @@ interface CodexModalProps {
   loreFound: string[];
 }
 
-const ENEMY_SPRITE: Record<EnemyKind, Sprite> = {
-  slime: SPRITES.slime_0,
-  skeleton: SPRITES.skeleton_0,
-  spider: SPRITES.spider_0,
-  bat: SPRITES.bat_0,
-  wraith: SPRITES.wraith_0,
-  cultist: SPRITES.cultist_0,
-  golem: SPRITES.golem_0,
-  mimic: SPRITES.mimic,
-  warden: SPRITES.warden_0,
-  king: SPRITES.king_0,
-  sentinel: SPRITES.sentinel_0,
-  sporeling: SPRITES.sporeling_0,
-  automaton: SPRITES.automaton_0,
-  archon: SPRITES.archon_0,
-};
-
 const PixelPreview: React.FC<{ sprite: Sprite; paletteId: PaletteId; discovered: boolean }> = ({
   sprite,
   paletteId,
@@ -49,7 +35,8 @@ const PixelPreview: React.FC<{ sprite: Sprite; paletteId: PaletteId; discovered:
     if (!c) return;
     const ctx = c.getContext('2d');
     if (!ctx) return;
-    const pal = PALETTES[paletteId].colors;
+    const lit = paletteId === 'crypt';
+    const pal = lit ? candlelight : PALETTES[paletteId].colors;
     ctx.clearRect(0, 0, c.width, c.height);
     const scale = Math.max(1, Math.floor(Math.min(c.width / sprite.w, c.height / sprite.h)));
     const ox = Math.floor((c.width - sprite.w * scale) / 2);
@@ -58,7 +45,7 @@ const PixelPreview: React.FC<{ sprite: Sprite; paletteId: PaletteId; discovered:
       for (let x = 0; x < sprite.w; x++) {
         const v = sprite.data[y * sprite.w + x];
         if (v < 0) continue;
-        const rgb = discovered ? pal[v] : pal[0];
+        const rgb = discovered ? pal[monsterInk(v, lit)] : pal[1];
         ctx.fillStyle = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
         ctx.fillRect(ox + x * scale, oy + y * scale, scale, scale);
       }
@@ -68,9 +55,9 @@ const PixelPreview: React.FC<{ sprite: Sprite; paletteId: PaletteId; discovered:
   return (
     <canvas
       ref={ref}
-      width={40}
-      height={40}
-      className="pixelated h-10 w-10 shrink-0 rounded-[3px] border border-white/10"
+      width={64}
+      height={64}
+      className="pixelated h-16 w-16 shrink-0 rounded-[3px] border border-white/10"
       style={{ backgroundColor: PALETTES[paletteId].hex[0] }}
     />
   );
@@ -174,7 +161,7 @@ export const CodexModal: React.FC<CodexModalProps> = ({
                     }`}
                   >
                     <PixelPreview
-                      sprite={ENEMY_SPRITE[entry.kind]}
+                      sprite={monsterSprite(entry.kind)}
                       paletteId={paletteId}
                       discovered={seen}
                     />

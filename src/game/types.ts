@@ -263,6 +263,9 @@ export const DIR_ANGLE: [number, number, number, number] = [
 ];
 
 export type EnemyKind =
+  | 'hound'
+  | 'widow'
+  | 'leech'
   | 'slime'
   | 'skeleton'
   | 'bat'
@@ -307,7 +310,7 @@ export interface Enemy {
   lastSeen?: [number, number];
   pattern?: number;
   retreated?: boolean;
-  telegraphKind?: 'slam' | 'volley' | 'charge' | 'nova';
+  telegraphKind?: 'slam' | 'volley' | 'charge' | 'nova' | 'toll' | 'drain';
   animPhase: number;
   eliteLoot?: Item[];
   isBoss?: boolean;
@@ -686,6 +689,9 @@ export const BESTIARY_LIST: BestiaryMeta[] = [
   { kind: 'cultist', name: 'Ash Cultist', biome: 'B3+', roleEn: 'Twin-orb dark acolyte', roleId: 'Penyihir penembak orb kembar' },
   { kind: 'golem', name: 'Stone Golem', biome: 'B3+', roleEn: 'Heavy slow-swing brute', roleId: 'Raksasa batu berdamage besar' },
   { kind: 'mimic', name: 'Lantern Mimic', biome: 'B2+', roleEn: 'Disguised treasure chest', roleId: 'Peti jebakan yang menggigit' },
+  { kind: 'hound', name: 'Grave Hound', biome: 'B2+', roleEn: 'Sidestep its straight rush', roleId: 'Geser ke samping saat diterjang' },
+  { kind: 'widow', name: 'Bell Widow', biome: 'B4+', roleEn: 'Interrupt the bell or attract hunters', roleId: 'Hentikan lonceng sebelum musuh datang' },
+  { kind: 'leech', name: 'Marrow Leech', biome: 'B6+', roleEn: 'Guard its stamina-draining bite', roleId: 'Tangkis gigitan penguras stamina' },
   { kind: 'warden', name: 'Iron Warden', biome: 'B3 Boss', roleEn: 'Armored floor guardian', roleId: 'Boss penjaga besi lantai 3' },
   { kind: 'king', name: 'Ossuary King', biome: 'B5 Boss', roleEn: 'Two-phase crypt sovereign', roleId: 'Boss tulang 2 fase' },
   { kind: 'sentinel', name: 'Frost Sentinel', biome: 'B6 Mini', roleEn: 'Chilling lance guardian', roleId: 'Mini-boss tombak es' },

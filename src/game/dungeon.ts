@@ -195,10 +195,35 @@ function pickWallForBiome(biome: BiomeId, x: number, y: number, level: number): 
   }
 }
 
+const wingThreats = [
+  { kind: 'hound', level: 2 },
+  { kind: 'widow', level: 4 },
+  { kind: 'leech', level: 6 },
+] as const;
+
+function unlockedThreats(level: number) {
+  return wingThreats.filter(t => level >= t.level).map(t => t.kind);
+}
+
 export function makeEnemy(kind: EnemyKind, gx: number, gy: number, floor: number, rng = Math.random): Enemy {
   const id = nextEntityId++;
   const scale = 1 + (floor - 1) * 0.17;
   switch (kind) {
+    case 'hound':
+    case 'widow':
+    case 'leech': {
+      const [name, health, atk, speed, xpGold] = ({
+        hound: ['GRAVE HOUND', 17, 1, 1.15, 18],
+        widow: ['BELL WIDOW', 18, 1, 1.45, 21],
+        leech: ['MARROW LEECH', 20, 2, 1.35, 24],
+      } as const)[kind];
+      const hp = Math.round(health * scale);
+      return {
+        id, kind, name, gx, gy, x: gx + 0.5, y: gy + 0.5, hp, maxHp: hp,
+        atk, speed, state: 'idle', timer: 0, actionCooldown: 0.7 + rng() * 0.5,
+        hitFlash: 0, animPhase: rng() * 6, xpGold, range: 1,
+      };
+    }
     case 'slime':
       return {
         id, kind, name: 'MOSS SLIME', gx, gy, x: gx + 0.5, y: gy + 0.5,
@@ -671,7 +696,10 @@ function addWing(f: FloorData, solid: (kind: Prop['kind']) => boolean) {
   const [ex, ey] = next();
   prop('loot', ex + 1, ey + 1, pick(supplies));
   const [bx, by] = next();
-  f.enemies.push(makeEnemy(pick(pool), ex, ey, f.level, rng), makeEnemy(pick(pool), bx, by, f.level, rng));
+  // Teach each threat in an existing wing slot. Keep one roll for seeded layouts.
+  const debut = !f.isEndless && wingThreats.find(t => t.level === f.level);
+  const visitor = pick(debut ? [debut.kind] : [...pool, ...unlockedThreats(f.level)]);
+  f.enemies.push(makeEnemy(visitor, ex, ey, f.level, rng), makeEnemy(pick(pool), bx, by, f.level, rng));
   // A bone trail points to an ordinary-looking stone. No map reveal through it.
   const col = pick([1, 2]);
   const dir = col === 2 ? -1 : pick([-1, 1]);
@@ -1385,6 +1413,7 @@ export function generateProceduralFloor(level: number, seed: string): FloorData 
           ? ['spider', 'skeleton', 'bat', 'wraith', 'cultist', 'golem']
           : ['slime', 'spider', 'skeleton', 'bat', 'wraith'];
 
+  enemyPool.push(...unlockedThreats(level));
   const totalFoes = Math.min(8, 4 + Math.floor(level / 3));
   for (let i = 0; i < totalFoes; i++) {
     const r = rooms[i % 2 === 0 ? 0 : order[(i % 3) + 1]];

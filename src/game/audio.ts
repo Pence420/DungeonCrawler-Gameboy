@@ -328,6 +328,12 @@ class ChiptuneAudio {
     if (s % 8 === 4) this.noise(0.03, 0.02, 3500);
   }
 
+  public sfxBell(): void {
+    this.tone('sine', 185, 181, 1.3, 0.13);
+    this.tone('sine', 451, 448, 0.85, 0.08);
+    this.tone('triangle', 1131, 1112, 0.27, 0.035);
+  }
+
   public sfxStep(): void {
     const b = this.biome;
     if (b === 'cistern') {

@@ -2870,6 +2870,11 @@ export class GameEngine {
     }
 
     p.hp = Math.max(0, p.hp - dmg);
+    if (!guarding && !isHazard && attacker?.kind === 'leech' && dmg > 0 && p.stamina > 0) {
+      const drain = Math.min(p.stamina, 18);
+      spendStamina(p, drain);
+      this.addFloat(`STA -${Math.ceil(drain)}`, SCREEN_W / 2, 52, 3);
+    }
     p.hurtFlash = 0.45;
     if (label !== 'PSN!') p.invulnTimer = 0.5;
     // Spider & Sporeling attacks inflict poison (unless immune via armor)!
@@ -3288,7 +3293,11 @@ export class GameEngine {
           e.resolute = false;
           e.actionCooldown = e.speed;
           e.telegraphKind = undefined;
-          if (tKind === 'nova' && e.isBoss) {
+          if (tKind === 'toll') {
+            audio.sfxBell();
+            this.makeNoise(9, e.gx, e.gy);
+            this.addFloat('TOLL!', SCREEN_W / 2, 44, 3);
+          } else if (tKind === 'nova' && e.isBoss) {
             // Radial 8-orb boss nova!
             for (let k = 0; k < 8; k++) {
               const ang = (k / 8) * Math.PI * 2;

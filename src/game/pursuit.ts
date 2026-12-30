@@ -42,7 +42,12 @@ export function planEnemy(e: Enemy, p: PlayerState, visible: boolean, free: Free
     e.telegraphKind = kind;
     return 'attack' as const;
   };
+  // Committing spends the widow's one alarm, even if interrupted.
+  if (visible && e.kind === 'widow' && turn === 0 && dist <= 4) return attack('toll', 1.25);
+  if (visible && e.kind === 'hound' && (dx === 0 || dy === 0) && dist >= 2 && dist <= 3)
+    return attack('charge', 0.7);
   if (dist === 1) {
+    if (e.kind === 'leech') return attack('drain', 0.72);
     if (e.isBoss) {
       const quick = enraged && turn % 2 === 1;
       return attack('slam', quick ? (e.kind === 'automaton' ? 0.95 : 0.58) : 0.78);

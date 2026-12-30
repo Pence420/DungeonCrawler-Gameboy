@@ -1,3 +1,5 @@
+import { monsterSprite } from './monsters';
+import { monsterInk } from './monsterArt';
 import { playerPortrait, PORTRAIT_SIZE } from './portraits';
 import { itemArt } from './itemArt';
 import { buckler, candlelight, grain, drawWeapon, surface } from './candlelight';
@@ -116,6 +118,10 @@ export interface RenderState {
   ghosting: boolean;
   showMinimap: boolean;
 }
+
+const attackLabels: Record<NonNullable<Enemy['telegraphKind']>, string> = {
+  slam: '! SLAM', nova: '! NOVA', charge: '! RUSH', volley: '! SHOT', toll: '! TOLL', drain: '! DRAIN',
+};
 
 export class DungeonRenderer {
   private candlelit = false;
@@ -867,7 +873,6 @@ export class DungeonRenderer {
       scale: number;
       vOffset: number;
       flash?: boolean;
-      flipX?: boolean;
       telegraph?: boolean;
       impactIn?: number;
       telegraphKind?: Enemy['telegraphKind'];
@@ -879,7 +884,8 @@ export class DungeonRenderer {
       hpRatio?: number;
       emissive?: boolean;
       flame?: boolean;
-      eyeRow?: number;
+      monster?: boolean;
+      boss?: boolean;
       wounds?: number;
       armorBroken?: boolean;
       windupDuration?: number;
@@ -972,56 +978,16 @@ export class DungeonRenderer {
 
     for (const e of floor.enemies) {
       if (e.state === 'dead') continue;
-      const anim = Math.floor(time * 4.5 + e.animPhase) % 2;
-      let sprite: Sprite = SPRITES.slime_0;
-      let scale = 0.72;
-      let vOffset = 0.2;
-      let flipX = false;
-
-      if (e.kind === 'slime') {
-        sprite = anim === 0 ? SPRITES.slime_0 : SPRITES.slime_1;
-        scale = e.state === 'windup' ? 0.62 : 0.64;
-        vOffset = e.state === 'windup' ? 0.28 : 0.26 - anim * 0.04;
-      } else if (e.kind === 'spider') {
-        sprite = anim === 0 ? SPRITES.spider_0 : SPRITES.spider_1;
-        scale = 0.56; vOffset = 0.3 - (e.state === 'windup' ? 0.08 : 0);
-      } else if (e.kind === 'skeleton') {
-        sprite = e.state === 'windup' ? SPRITES.skeleton_windup : SPRITES.skeleton_0;
-        scale = 0.85; vOffset = 0.1;
-        flipX = e.state === 'idle' && anim === 1 && e.actionCooldown < 0.4;
-      } else if (e.kind === 'bat') {
-        sprite = anim === 0 ? SPRITES.bat_0 : SPRITES.bat_1;
-        scale = 0.56; vOffset = -0.06 + Math.sin(time * 6 + e.animPhase) * 0.06;
-      } else if (e.kind === 'wraith') {
-        sprite = e.state === 'windup' ? SPRITES.wraith_1 : SPRITES.wraith_0;
-        scale = 0.82; vOffset = 0.04 + Math.sin(time * 3.5 + e.animPhase) * 0.05;
-      } else if (e.kind === 'cultist') {
-        sprite = e.state === 'windup' ? SPRITES.cultist_windup : SPRITES.cultist_0;
-        scale = 0.86; vOffset = 0.09;
-      } else if (e.kind === 'golem') {
-        sprite = e.state === 'windup' ? SPRITES.golem_windup : SPRITES.golem_0;
-        scale = 0.96; vOffset = 0.04;
-      } else if (e.kind === 'mimic') {
-        sprite = SPRITES.mimic; scale = 0.72; vOffset = 0.22 - anim * 0.06;
-      } else if (e.kind === 'warden') {
-        sprite = e.state === 'windup' ? SPRITES.warden_windup : SPRITES.warden_0;
-        scale = 0.98; vOffset = 0.04;
-      } else if (e.kind === 'king') {
-        sprite = e.state === 'windup' ? SPRITES.king_windup : SPRITES.king_0;
-        scale = 1.06; vOffset = 0.0;
-      } else if (e.kind === 'sentinel') {
-        sprite = e.state === 'windup' ? SPRITES.sentinel_windup : SPRITES.sentinel_0;
-        scale = 0.96; vOffset = 0.03;
-      } else if (e.kind === 'sporeling') {
-        sprite = anim === 0 ? SPRITES.sporeling_0 : SPRITES.sporeling_1;
-        scale = 0.72; vOffset = 0.2;
-      } else if (e.kind === 'automaton') {
-        sprite = e.state === 'windup' ? SPRITES.automaton_windup : SPRITES.automaton_0;
-        scale = 1.04; vOffset = 0.02;
-      } else if (e.kind === 'archon') {
-        sprite = e.state === 'windup' ? SPRITES.archon_windup : SPRITES.archon_0;
-        scale = 1.1; vOffset = -0.02 + Math.sin(time * 3.5) * 0.03;
-      }
+      const breath = Math.sin(time * (e.kind === 'bat' ? 13 : 4.5) + e.animPhase);
+      const pose = e.state === 'windup' ? 'windup' : e.strikeTime && e.state === 'idle' ? 'strike'
+        : breath > 0 ? 'breath' : 'idle';
+      const sprite = monsterSprite(e.kind, pose, !!e.isBoss && e.phase === 2);
+      let scale = e.isBoss ? 1.02 : e.kind === 'golem' ? 0.97
+        : e.kind === 'bat' || e.kind === 'spider' ? 0.69
+        : e.kind === 'slime' || e.kind === 'leech' || e.kind === 'mimic' ? 0.76 : 0.88;
+      let vOffset = (1 - scale) / 2;
+      if (e.kind === 'bat') vOffset = -0.03 + breath * 0.04;
+      if (e.kind === 'wraith' || e.kind === 'archon') vOffset -= 0.04 + breath * 0.026;
 
       // The windup is tied to the simulated attack clock, including slow
       // slams. A brief follow-through keeps the actual impact legible.
@@ -1029,7 +995,6 @@ export class DungeonRenderer {
         const progress = 1 - Math.min(1, e.timer / (e.windupDuration ?? 0.78));
         const pull = Math.sin(Math.PI * 0.5 * progress);
         const rush = e.telegraphKind === 'charge';
-        if (e.kind === 'spider' && progress > 0.2) sprite = SPRITES.spider_rear;
         scale *= 1 - pull * (rush ? 0.18 : 0.08);
         vOffset += pull * (rush ? 0.09 : -0.055);
       } else if (e.strikeTime && e.state === 'idle') {
@@ -1042,13 +1007,13 @@ export class DungeonRenderer {
       list.push({
         x: e.x, y: e.y, dist2: dx * dx + dy * dy, sprite, scale, vOffset,
         flash: e.hitFlash > 0 || (e.state === 'frozen' && Math.floor(time * 8) % 2 === 0),
-        flipX,
+        monster: true,
+        boss: e.isBoss,
         telegraph: e.state === 'windup',
         impactIn: e.timer,
         windupDuration: e.windupDuration,
         wounds: e.hp / e.maxHp < 0.3 ? 2 : e.hp / e.maxHp < 0.65 ? 1 : 0,
         armorBroken: e.armorBroken,
-        eyeRow: e.kind === 'wraith' ? 7 : e.kind === 'archon' ? 10 : undefined,
         telegraphKind: e.telegraphKind,
         stagger: e.state === 'stagger',
         frozen: e.state === 'frozen',
@@ -1082,12 +1047,15 @@ export class DungeonRenderer {
 
       const spriteScreenX = Math.floor((this.w / 2) * (1 + transformX / transformY)) + sxShift;
       const baseH = Math.abs(Math.floor(viewH / transformY));
-      const drawH = Math.max(2, Math.floor(baseH * item.scale));
+      // Leave room for the boss bar at melee range, including during the backswing.
+      const height = Math.max(2, Math.floor(baseH * item.scale));
+      const drawH = item.boss ? Math.min(height, viewH - 16) : height;
       const aspect = item.sprite.w / item.sprite.h;
       const drawW = Math.max(2, Math.floor(drawH * aspect));
 
       const vShift = Math.floor(item.vOffset * baseH);
-      const y0 = Math.floor(horizon - drawH / 2 + vShift);
+      const top = Math.floor(horizon - drawH / 2 + vShift);
+      const y0 = item.boss ? Math.max(17, top) : top;
       const y1 = y0 + drawH;
       const x0 = Math.floor(spriteScreenX - drawW / 2);
       const x1 = x0 + drawW;
@@ -1109,16 +1077,11 @@ export class DungeonRenderer {
         if (transformY >= this.zBuffer[zbIdx]) continue;
         drewAny = true;
         let texX = Math.floor(((stripe - x0) * item.sprite.w) / drawW);
-        if (item.flipX) texX = item.sprite.w - 1 - texX;
         texX = Math.max(0, Math.min(item.sprite.w - 1, texX));
         for (let py = drawStartY; py < drawEndY; py++) {
           const texY = Math.max(0, Math.min(item.sprite.h - 1, Math.floor(((py - y0) * item.sprite.h) / drawH)));
           const v = item.sprite.data[texY * item.sprite.w + texX];
           if (v < 0) continue;
-          if (this.candlelit && texY === item.eyeRow && (texX === 16 || texX === 19)) {
-            this.fb[py * this.w + stripe] = item.telegraph ? 23 : 21;
-            continue;
-          }
           if (!item.flash && v > 0 && (item.wounds || item.armorBroken)) {
             const chest = texY / item.sprite.h;
             const cut = texX + texY - item.sprite.w/2 - item.sprite.h/2;
@@ -1130,6 +1093,10 @@ export class DungeonRenderer {
               this.fb[py*this.w+stripe] = this.candlelit ? 19 : 1;
               continue;
             }
+          }
+          if (item.monster && !item.flash) {
+            this.fb[py * this.w + stripe] = monsterInk(v, this.candlelit, light, item.burning, item.frozen);
+            continue;
           }
           const col = item.flash ? 3 : shadeWithDither(v, light, stripe, py);
           this.fb[py * this.w + stripe] =
@@ -1151,18 +1118,10 @@ export class DungeonRenderer {
         // Close enemies can extend above the viewport. Keep the cue below the boss bar.
         const cueY = Math.max(st.bossActive ? 25 : 13, statusY);
         const remaining = item.impactIn ?? 0;
-        const imminent = remaining <= parryWindow(st.player);
-        const cueX = Math.max(15, Math.min(this.w - 16, spriteScreenX));
-        const tLabel =
-          item.telegraphKind === 'slam'
-            ? '! SLAM'
-            : item.telegraphKind === 'nova'
-              ? '! NOVA'
-              : item.telegraphKind === 'charge'
-                ? '! RUSH'
-                : item.telegraphKind === 'volley'
-                  ? '! SHOT'
-                  : '!';
+        const imminent = item.telegraphKind !== 'toll' && remaining <= parryWindow(st.player);
+        const offset = cueY + 10 > y0 + drawH * 0.16 ? Math.round(drawW * 0.53) : 0;
+        const cueX = Math.max(15, Math.min(this.w - 16, spriteScreenX + offset));
+        const tLabel = item.telegraphKind ? attackLabels[item.telegraphKind] : '!';
         this.fillRect(cueX - 14, cueY - 1, 28, 7, 0);
         drawOutlinedText(this.fb, this.w, SCREEN_H, tLabel, cueX, cueY, 3, 0, 1, 'center');
         this.fillRect(cueX - 11, cueY + 6, 22, 4, 0);
